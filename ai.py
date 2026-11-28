@@ -25,6 +25,7 @@ SOURCE_TYPES = ["공공기관", "학술", "언론", "블로그SNS", "위키", "�
 
 _client = None
 LAST_ERROR = ""
+LAST_RAW = ""
 
 
 def client():
@@ -44,7 +45,12 @@ def ask_json(parts):
         t = time.time()
         try:
             raw = client().models.generate_content(model=MODEL, contents=parts, config=cfg).text or "{}"
-            return json.loads(re.sub(r"```json|```", "", raw).strip()), time.time() - t
+            global LAST_RAW
+            LAST_RAW = raw[:800]
+            data = json.loads(re.sub(r"```json|```", "", raw).strip())
+            if isinstance(data, list):                     # 모델이 목록만 돌려줄 때도 받아 줌
+                data = data[0] if len(data) == 1 and isinstance(data[0], dict) and "key" not in data[0] else {"items": data}
+            return (data if isinstance(data, dict) else {}), time.time() - t
         except json.JSONDecodeError:
             return {}, time.time() - t
         except Exception as e:
@@ -107,6 +113,21 @@ def extract_url(url):
     return info
 
 
+def match_subtopic(name, subtopics):
+    """AI가 돌려준 소주제 이름을 실제 소주제와 맞춤 (앞 기호·띄어쓰기·일부 차이 허용)"""
+    if not name or not isinstance(name, str):
+        return None
+    norm = lambda s: re.sub(r"[\s\-·•:'\"()\[\]0-9.]", "", s)
+    n = norm(name)
+    for s in subtopics:
+        if norm(s) == n:
+            return s
+    for s in subtopics:
+        if n and (n in norm(s) or norm(s) in n):
+            return s
+    return None
+
+
 # ── 요약·분류 ───────────────────────────────────────────
 def classify(topic, subtopics, text="", title="", files=None):
     """files: [(bytes, mime)] 캡처·PDF.
@@ -140,9 +161,8 @@ def classify(topic, subtopics, text="", title="", files=None):
         parts = [types.Part.from_bytes(data=b, mime_type=m) for b, m in files]
         prompt = prompt.replace("아래 자료를 읽고", "첨부한 캡처·파일을 읽고")
     data, took = ask_json(parts + [prompt])
-    if data.get("subtopic") not in subtopics:
-        data["subtopic"] = None
-    data["alsoFits"] = [s for s in (data.get("alsoFits") or []) if s in subtopics and s != data["subtopic"]]
+    data["subtopic"] = match_subtopic(data.get("subtopic"), subtopics)
+    data["alsoFits"] = [m for m in (match_subtopic(s, subtopics) for s in (data.get("alsoFits") or [])) if m and m != data["subtopic"]]
     if data.get("sourceType") not in SOURCE_TYPES:
         data["sourceType"] = ""
     return data, took
@@ -208,7 +228,10 @@ def check_questions(topic, issues):
 형식: {{"items": [{{"key": "...", "questionType": "...", "question": "...", "leads": [{{"title": "...", "hint": "..."}}]}}]}}
 {body}"""])
     out = {}
-    for x in data.get("items", []):
+    items = data.get("items") or next((v for v in data.values() if isinstance(v, list)), [])
+    if not items and data.get("key"):
+        items = [data]
+    for x in items:
         if not isinstance(x, dict):
             continue
         qt = x.get("questionType") if x.get("questionType") in QUESTION_TYPES else "근거"
@@ -264,7 +287,8 @@ def draft_key_message(topic, materials, notes):
 
 def health():
     """AI 연결 확인 (키는 보여주지 않음): 짧은 요청 1번"""
-    info = {"model": MODEL, "fake": FAKE, "keySet": bool(os.environ.get("GEMINI_API_KEY")), "lastError": LAST_ERROR}
+    info = {"model": MODEL, "fake": FAKE, "keySet": bool(os.environ.get("GEMINI_API_KEY")), "lastError": LAST_ERROR,
+            "lastRaw": LAST_RAW[:300]}
     if FAKE or not info["keySet"]:
         return info
     t = time.time()

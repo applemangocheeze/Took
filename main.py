@@ -632,7 +632,9 @@ def run_check(roomId: str, body: CheckIn = CheckIn(), s: Session = Depends(get_s
                 s.delete(c)
     try:
         q = ai.check_questions(room.topic, need_q)
-    except Exception:
+    except Exception as e:
+        ai.LAST_ERROR = f"check_questions {type(e).__name__}: {str(e)[:300]}"
+        print("[점검 질문 오류]", ai.LAST_ERROR, flush=True)
         q = {}
     for st, state, itype, reason, old in found:
         c = old or CheckIssue(roomId=roomId, subtopicId=st.id, issueType=itype, state=state)
