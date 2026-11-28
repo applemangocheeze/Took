@@ -18,6 +18,7 @@ const store = {
   set name(v) { localStorage.setItem("took_name", v); },
   get members() { try { return JSON.parse(localStorage.getItem("took_members") || "{}"); } catch { return {}; } },
   setMember(roomId, memberId) { const m = store.members; m[roomId] = memberId; localStorage.setItem("took_members", JSON.stringify(m)); },
+  removeMember(roomId) { const m = store.members; delete m[roomId]; localStorage.setItem("took_members", JSON.stringify(m)); },
 };
 
 let ROOM = null;   // 지금 보고 있는 방 id
@@ -148,7 +149,7 @@ function renderSidebar(active) {
   const nav = [["", "dash", "대시보드"], ["materials", "folder", "자료함"], ["check", "check", "빈 곳 점검"], ["compose", "slide", "발표 구성"]];
   sb.innerHTML = `<a class="logo" href="#/"><i></i>Took</a>
     <a class="nav-back" href="#/">← 홈으로 돌아가기</a>
-    <a class="proj-box" href="#/r/${ROOM}/invite"><b>${esc(r.title)}</b><span><span class="ico-s">${ICON.gear}</span>프로젝트 설정</span></a>
+    <a class="proj-box" href="#/r/${ROOM}/settings"><b>${esc(r.title)}</b><span><span class="ico-s">${ICON.gear}</span>프로젝트 설정</span></a>
     <nav class="nav">${nav.map(([p, i, l]) => `<a href="#/r/${ROOM}${p ? "/" + p : ""}" class="${active === p ? "on" : ""}"><span class="ico">${ICON[i]}</span>${l}</a>`).join("")}</nav>`;
 }
 
@@ -166,8 +167,8 @@ async function route(soft = false) {
       DASH = await api("GET", `/rooms/${ROOM}/dashboard`);
       connectWs(ROOM);
       const page = parts[2] || "";
-      renderSidebar(["plan", "roles", "invite"].includes(page) ? "" : page);
-      const view = { "": pageDashboard, invite: pageInvite, plan: pagePlan, roles: pageRoles, materials: pageMaterials,
+      renderSidebar(["plan", "roles", "invite", "settings"].includes(page) ? "" : page);
+      const view = { "": pageDashboard, settings: pageSettings, invite: pageInvite, plan: pagePlan, roles: pageRoles, materials: pageMaterials,
         check: parts[3] ? pageIssue : pageCheck, compose: pageCompose }[page];
       if (!view) return go(`#/r/${ROOM}`);
       await view(main, { id: parts[3], query, soft });
@@ -182,6 +183,7 @@ async function route(soft = false) {
     }
   } catch (e) {
     if (String(e.message).includes("입장")) { store.setMember(ROOM, ""); toast(e.message); return go("#/"); }
+    if (ROOM && String(e.message).includes("만료")) { store.removeMember(ROOM); toast("삭제되었거나 없는 프로젝트예요"); return go("#/"); }
     main.innerHTML = `<div class="empty">${esc(e.message)}<br><br><a class="link" href="#/">홈으로</a></div>`;
   }
 }
@@ -208,11 +210,40 @@ async function pageHome(main) {
     <div class="grid3" style="margin-top:20px">
       ${rooms.length ? rooms.map(projCard).join("") : `<div class="empty" style="grid-column:1/-1">아직 참여한 프로젝트가 없어요. 새 프로젝트를 만들거나 팀원에게 받은 초대 링크를 열어 주세요.</div>`}
     </div>`;
-  $$(".proj-card[data-room]").forEach((el) => (el.onclick = () => go(`#/r/${el.dataset.room}`)));
+  $$(".proj-card[data-room]").forEach((el) => (el.onclick = (e) => {
+    if (e.target.closest(".more-btn, .more-menu")) return;
+    go(`#/r/${el.dataset.room}`);
+  }));
+  const closeMenus = () => $$(".more-menu").forEach((x) => x.classList.add("hidden"));
+  document.onclick = (e) => { if (!e.target.closest(".more-btn, .more-menu")) closeMenus(); };
+  $$("[data-more]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    const menu = $(`[data-menu="${b.dataset.more}"]`), open = menu.classList.contains("hidden");
+    closeMenus(); if (open) menu.classList.remove("hidden");
+  }));
+  $$(".more-menu [data-act]").forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation(); closeMenus();
+    const room = rooms.find((x) => x.roomId === b.closest("[data-menu]").dataset.menu);
+    if (b.dataset.act === "edit") return go(`#/r/${room.roomId}/settings`);
+    if (b.dataset.act === "leave") { store.removeMember(room.roomId); toast("목록에서 뺐어요. 초대 링크로 다시 들어올 수 있어요"); return pageHome(main); }
+    openLayer(`<div class="modal"><div class="badge" style="color:var(--bad);background:var(--bad-soft)">!</div><h3>프로젝트를 삭제할까요?</h3>
+      <p class="muted small">'${esc(room.title)}'의 자료·팀원 의견·점검 결과·발표 구성이 모두 사라지고 되돌릴 수 없어요. 팀원들도 더 이상 들어올 수 없어요.</p>
+      <div class="row" style="justify-content:center;margin-top:24px"><button class="btn" id="delOk" style="width:150px;background:var(--bad)">삭제하기</button><button class="btn ghost" data-x style="width:100px">취소</button></div></div>`);
+    $("#delOk").onclick = async () => {
+      try {
+        ROOM = room.roomId; await api("DELETE", `/rooms/${room.roomId}`); ROOM = null;
+        store.removeMember(room.roomId); closeLayerQuiet(); toast("프로젝트를 삭제했어요"); pageHome(main);
+      } catch (err) { ROOM = null; closeLayerQuiet(); toast(err.message); }
+    };
+  }));
   $("#allP").onclick = () => toast(`참여 중인 프로젝트 ${rooms.length}개를 모두 보여 주고 있어요`);
 }
 function projCard(r) {
   return `<div class="proj-card" data-room="${r.roomId}">
+    <button class="more-btn" data-more="${r.roomId}" title="더보기">⋯</button>
+    <div class="more-menu hidden" data-menu="${r.roomId}">
+      <button data-act="edit">수정하기</button>
+      ${r.isOwner ? `<button data-act="delete" class="danger">삭제하기</button>` : `<button data-act="leave">목록에서 빼기</button>`}</div>
     <h3>${esc(r.title)}</h3><p class="small muted" style="margin-top:8px">${esc(r.courseName || "")}</p>
     <div class="tags" style="margin:22px 0 18px"><span class="pill">${dday(r.dDay) || "마감 미정"}</span><span class="pill">${esc(r.stageLabel)}</span></div>
     <div class="foot"><div class="small muted">${r.dueDate ? fmtDate(r.dueDate) + " 마감" : "마감 미정"}<br><span class="ico-s">👤</span> ${r.memberCount}</div><span>→</span></div></div>`;
@@ -235,25 +266,21 @@ function steps(n) {
   const st = (i, l) => `<span style="${n === i ? "color:var(--primary-dark);font-weight:700" : "color:var(--text-2)"}">0${i} ${l}</span>`;
   return `<div class="row" style="gap:96px;margin:30px 0 22px;font-size:13px">${st(1, "프로젝트 정보")}${st(2, "팀원 초대")}</div>`;
 }
-async function pageNew(main) {
-  await askName();
-  renderSidebar("new");
-  main.innerHTML = `
-    <h1 class="title" style="margin-top:12px"><em>새 프로젝트</em> 생성하기</h1>
-    <p class="sub" style="margin-top:14px">프로젝트 정보를 입력하면 팀원을 초대할 수 있어요.</p>${steps(1)}
-    <form class="card" id="f" style="padding:26px 26px 40px">
+function projectForm(v = {}) {
+  return `<form class="card" id="f" style="padding:26px 26px 40px">
       <h3 style="font-size:17px;margin-bottom:28px">프로젝트 기본 정보</h3>
       <div class="grid2" style="grid-template-columns:1.6fr 1fr;gap:20px">
-        <label class="field"><span>발표 주제 <i>*</i></span><input class="input soft" name="title" required placeholder="예: AI 기술 발전이 사회에 미치는 영향"></label>
-        <label class="field"><span>강의명 &nbsp;<i>*</i></span><input class="input soft" name="courseName" required placeholder="예: 현대사회와 기술"></label>
+        <label class="field"><span>발표 주제 <i>*</i></span><input class="input soft" name="title" required value="${esc(v.title || "")}" placeholder="예: AI 기술 발전이 사회에 미치는 영향"></label>
+        <label class="field"><span>강의명 &nbsp;<i>*</i></span><input class="input soft" name="courseName" required value="${esc(v.courseName || "")}" placeholder="예: 현대사회와 기술"></label>
       </div>
-      <label class="field"><span>마감일 <i>*</i></span><input class="input soft" name="dueDate" required placeholder="YYYY.MM.DD" onfocus="this.type='date'"></label>
+      <label class="field"><span>마감일 <i>*</i></span><input class="input soft" name="dueDate" required ${v.dueDate ? `type="date" value="${esc(v.dueDate)}"` : `placeholder="YYYY.MM.DD" onfocus="this.type='date'"`}></label>
       <label class="field" style="margin-bottom:12px"><span>과제 안내문 <small>선택 · 입력하거나 파일을 첨부해 주세요.</small></span>
-        <textarea class="input soft" name="guideText" id="guide" placeholder="과제 요구사항, 조사 방향, 교수님 안내 등을 입력할 수 있어요."></textarea></label>
+        <textarea class="input soft" name="guideText" id="guide" placeholder="과제 요구사항, 조사 방향, 교수님 안내 등을 입력할 수 있어요.">${esc(v.guideText || "")}</textarea></label>
       <label class="attach"><input type="file" id="gFile" accept=".pdf,.txt,.md" hidden>＋ &nbsp;과제 안내문 파일 첨부 <span class="tiny" id="gName"></span></label>
       <p class="small" style="color:var(--primary-dark);margin-top:16px">입력한 과제 안내문은 AI의 조사 소주제·키워드 추천에 참고돼요.</p>
-    </form>
-    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" form="f" type="submit" style="width:160px">프로젝트 생성 →</button></div>`;
+    </form>`;
+}
+function bindGuideFile() {
   $("#gFile").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     $("#gName").textContent = `· ${f.name} 읽는 중…`;
@@ -264,6 +291,17 @@ async function pageNew(main) {
       $("#gName").textContent = `· ${f.name}`;
     } catch (err) { $("#gName").textContent = ""; toast(err.message); }
   };
+}
+const flowTitle = (isNew) => (isNew ? `<em>새 프로젝트</em> 생성하기` : `<em>프로젝트</em> 설정`);
+async function pageNew(main) {
+  await askName();
+  renderSidebar("new");
+  main.innerHTML = `
+    <h1 class="title" style="margin-top:12px">${flowTitle(true)}</h1>
+    <p class="sub" style="margin-top:14px">프로젝트 정보를 입력하면 팀원을 초대할 수 있어요.</p>${steps(1)}
+    ${projectForm()}
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" form="f" type="submit" style="width:160px">프로젝트 생성 →</button></div>`;
+  bindGuideFile();
   $("#f").onsubmit = async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target));
@@ -271,14 +309,33 @@ async function pageNew(main) {
     try {
       const r = await api("POST", "/rooms", { ...fd, ownerName: store.name });
       store.setMember(r.roomId, r.memberId);
-      go(`#/r/${r.roomId}/invite`);
+      go(`#/r/${r.roomId}/invite?new=1`);
     } catch (err) { toast(err.message); btn.disabled = false; }
   };
 }
-async function pageInvite(main) {
+async function pageSettings(main, { query }) {
+  const isNew = query.get("new") === "1", r = DASH.room, q = isNew ? "?new=1" : "";
+  main.innerHTML = `
+    <h1 class="title" style="margin-top:12px">${flowTitle(isNew)}</h1>
+    <p class="sub" style="margin-top:14px">${isNew ? "프로젝트 정보를 입력하면 팀원을 초대할 수 있어요." : "프로젝트 정보를 수정하고 팀원을 초대할 수 있어요."}</p>${steps(1)}
+    ${projectForm(r)}
+    <div class="row" style="justify-content:flex-end;gap:12px;margin-top:14px">
+      <a class="btn ghost" href="#/r/${ROOM}" style="width:138px">취소</a>
+      <button class="btn" form="f" type="submit" style="width:160px">저장하고 다음 →</button></div>`;
+  bindGuideFile();
+  $("#f").onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target));
+    const btn = $("button[type=submit]"); btn.disabled = true;
+    try { await api("PATCH", `/rooms/${ROOM}`, fd); toast("프로젝트 정보를 저장했어요"); go(`#/r/${ROOM}/invite${q}`); }
+    catch (err) { toast(err.message); btn.disabled = false; }
+  };
+}
+async function pageInvite(main, { query }) {
+  const isNew = query.get("new") === "1", q = isNew ? "?new=1" : "";
   const r = DASH.room, url = inviteUrl(r.inviteCode);
   main.innerHTML = `
-    <h1 class="title" style="margin-top:12px"><em>새 프로젝트</em> 생성하기</h1>
+    <h1 class="title" style="margin-top:12px">${flowTitle(isNew)}</h1>
     <p class="sub" style="margin-top:14px">함께 조사할 팀원에게 초대 링크를 공유해 주세요.</p>${steps(2)}
     <div class="card" style="padding:26px 22px 60px">
       <h3 style="font-size:17px">초대 링크 공유</h3><p class="small muted" style="margin:6px 0 22px">링크를 받은 팀원은 해당 프로젝트에 참여할 수 있어요.</p>
@@ -293,7 +350,7 @@ async function pageInvite(main) {
       <div class="row small muted" style="padding:10px 10px"><span class="avatar">＋</span>팀원이 참여하면 이곳에 표시돼요</div>
     </div>
     <p class="tiny" style="margin:22px 2px">팀원은 프로젝트 생성 이후에도 초대 링크를 통해 참여할 수 있어요.</p>
-    <div class="row" style="justify-content:flex-end;gap:12px;margin-top:30px"><a class="btn ghost" href="#/" style="width:138px">← 이전 단계</a>
+    <div class="row" style="justify-content:flex-end;gap:12px;margin-top:30px"><a class="btn ghost" href="#/r/${ROOM}/settings${q}" style="width:138px">← 이전 단계</a>
       <a class="btn" href="#/r/${ROOM}" style="width:138px">프로젝트 홈으로 →</a></div>`;
   $("#copy").onclick = () => copyText(url);
 }

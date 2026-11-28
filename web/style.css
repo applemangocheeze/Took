@@ -276,3 +276,13 @@ textarea.input.bare { min-height: 70px; font-size: 15px; font-weight: 700; line-
 .status-card { min-height: 166px; }
 .issue-row { min-height: 60px; }
 .issue-row .pill { width: 82px; }
+
+/* 홈 카드 ⋯ 메뉴 */
+.proj-card { position: relative; }
+.more-btn { position: absolute; top: 14px; right: 14px; width: 30px; height: 30px; border-radius: 8px; color: var(--text-3); font-size: 18px; line-height: 1; }
+.more-btn:hover { background: var(--field); color: var(--text); }
+.more-menu { position: absolute; top: 46px; right: 14px; z-index: 10; background: #fff; border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, .12); padding: 6px; min-width: 130px; }
+.more-menu button { display: block; width: 100%; text-align: left; padding: 9px 12px; border-radius: 8px; font-size: 13px; }
+.more-menu button:hover { background: var(--field); }
+.more-menu button.danger { color: var(--bad); }
+.proj-card h3 { padding-right: 30px; }

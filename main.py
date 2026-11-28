@@ -153,6 +153,59 @@ def create_room(body: RoomIn, s: Session = Depends(get_session)):
     return {"roomId": room.id, "inviteCode": room.inviteCode, "memberId": owner.id}
 
 
+class RoomPatch(BaseModel):
+    title: Optional[str] = None
+    courseName: Optional[str] = None
+    dueDate: Optional[date] = None
+    guideText: Optional[str] = None
+
+
+@app.patch("/rooms/{roomId}", summary="프로젝트 정보 수정 (발표 주제·강의명·마감일·안내문)")
+def patch_room(roomId: str, body: RoomPatch, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    if body.title is not None and body.title.strip():
+        room.title = room.topic = body.title.strip()
+    if body.courseName is not None:
+        room.courseName = body.courseName.strip()
+    if body.dueDate is not None:
+        room.dueDate = body.dueDate
+    if body.guideText is not None:
+        room.guideText = body.guideText
+    s.add(room); s.commit()
+    hub.notify(roomId, "room")
+    return {"roomId": room.id, "title": room.title, "courseName": room.courseName, "dueDate": room.dueDate,
+            "guideText": room.guideText}
+
+
+@app.delete("/rooms/{roomId}", summary="프로젝트 삭제 (방 만든 사람만 · 자료·의견·점검 결과 모두 삭제)")
+def delete_room(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, me = room_member(s, roomId, x_member_id)
+    if room.isDemo:
+        err(403, "demo_room", "데모 프로젝트는 삭제할 수 없어요")
+    if me.role != "방 만든 사람":
+        err(403, "not_owner", "프로젝트를 만든 사람만 삭제할 수 있어요")
+    sub_ids = [x.id for x in subtopics_of(s, roomId)]
+    mat_ids = [x.id for x in s.exec(select(Material).where(Material.roomId == roomId)).all()]
+    out_ids = [x.id for x in s.exec(select(OutlineItem).where(OutlineItem.roomId == roomId)).all()]
+    steps = [  # 자식 → 부모 순서로 지움 (PostgreSQL 외래키)
+        select(OutlineMaterial).where(OutlineMaterial.outlineItemId.in_(out_ids or [""])),
+        select(OutlineItem).where(OutlineItem.roomId == roomId),
+        select(CheckIssue).where(CheckIssue.roomId == roomId),
+        select(MaterialNote).where(MaterialNote.materialId.in_(mat_ids or [""])),
+        select(Material).where(Material.roomId == roomId),
+        select(SubtopicAssignee).where(SubtopicAssignee.subtopicId.in_(sub_ids or [""])),
+        select(Subtopic).where(Subtopic.roomId == roomId),
+        select(Member).where(Member.roomId == roomId),
+    ]
+    for q in steps:
+        for row in s.exec(q).all():
+            s.delete(row)
+        s.flush()
+    s.delete(room); s.commit()
+    hub.notify(roomId, "deleted")
+    return {"deleted": roomId}
+
+
 class SuggestIn(BaseModel):
     teamClaim: str = ""                          # 팀이 먼저 쓰는 한 줄 주장 (선택)
 
@@ -318,7 +371,7 @@ def my_rooms(body: MyRoomsIn, s: Session = Depends(get_session)):
         out.append({"roomId": room.id, "memberId": m.id, "title": room.title, "courseName": room.courseName,
                     "dueDate": room.dueDate, "dDay": d_day(room), "stage": st, "stageLabel": STEPS[st - 1],
                     "memberCount": len(s.exec(select(Member).where(Member.roomId == room.id)).all()),
-                    "isDemo": room.isDemo})
+                    "isDemo": room.isDemo, "isOwner": m.role == "방 만든 사람" and not room.isDemo})
     out.sort(key=lambda r: (r["dDay"] is None, r["dDay"] if r["dDay"] is not None else 0))
     return {"rooms": out}
 
