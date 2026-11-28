@@ -1,0 +1,6 @@
+# DB·키·캐시는 GitHub에 올리지 않음
+*.db
+.env
+__pycache__/
+_v0.1_백업/
+.DS_Store

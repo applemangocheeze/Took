@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+sqlmodel
+python-multipart
+requests
+trafilatura
+pypdf
+youtube-transcript-api
+google-genai

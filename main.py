@@ -1,0 +1,910 @@
+"""Took 백엔드 (FastAPI) — ERD v4 · 크리틱 반영판
+원칙: AI는 정리·질문, 판단·주장은 팀
+실행: uvicorn main:app --reload  →  http://127.0.0.1:8000/docs
+누가 보냈는지는 요청 머리(header)의 X-Member-Id 로 구분 (방 만들기·입장 응답에 들어 있음)
+
+5단계와 API
+  홈·생성      POST /my-rooms, POST /rooms, GET·POST /join/{inviteCode}
+  ① 조사 계획   POST /rooms/{id}/plan/suggest (AI 추천), PUT /rooms/{id}/subtopics
+  ② 역할 분담   POST·DELETE /subtopics/{id}/assignees
+  ③ 자료 수집   POST /rooms/{id}/materials, GET·PATCH /materials/{id}, PUT /materials/{id}/note
+  ④ 자료 점검   POST·GET /rooms/{id}/check, PATCH /check-issues/{id}, GET /rooms/{id}/questions
+  ⑤ 발표 구성   PUT /rooms/{id}/key-message, PUT·GET /rooms/{id}/outline, GET /rooms/{id}/export
+  홈            GET /rooms/{id}/dashboard,  실시간  WS /ws/rooms/{id}
+"""
+import asyncio
+import json
+import os
+import time
+from datetime import date, datetime, timezone
+from typing import Dict, List, Optional, Set
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from sqlmodel import Session, select
+
+import ai
+import seed
+from db import (CheckIssue, Material, MaterialNote, Member, OutlineItem, OutlineMaterial, Room,
+                Subtopic, SubtopicAssignee, get_session, init_db, to_list, to_text)
+
+# ── 점검 기준 (가설 · 테스트②로 확정 예정) ─────────────────
+MIN_COUNT = 2                                   # 완료 자료 2건 이상
+MIN_TRUST = 1                                   # 공신력 출처 1건 이상
+TRUST = {"언론", "학술", "공공기관"}
+OLD_YEARS = 3                                   # 3년 넘으면 '오래됨'
+CAUTION = {"오래됨": "발행된 지 오래됐어요", "원출처확인": "다른 자료를 옮긴 글이라 원출처 확인이 필요해요",
+           "정보부족": "작성자·날짜 정보가 없어요"}
+DECISIONS = ["추가 조사", "충분", "팀과 검토"]
+STATE_COMMENT = {"양호": "주요 근거가 비교적 고르게 수집됐어요.", "확인 필요": "일부 자료의 출처와 발행일을 확인해 주세요.",
+                 "보완 필요": "빠진 관점과 관련 사례를 추가해 주세요."}
+MAX_FILE_MB = 20
+
+app = FastAPI(title="Took API", version="0.4")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+if os.path.isdir(WEB_DIR):                       # 프론트 파일(web 폴더)이 있으면 /app 에서 바로 열림
+    app.mount("/app", StaticFiles(directory=WEB_DIR, html=True), name="web")
+
+
+@app.get("/", include_in_schema=False)
+def _home():
+    return RedirectResponse("/app/" if os.path.isdir(WEB_DIR) else "/docs")
+
+
+# ── 실시간 공유: 방마다 웹소켓 묶음 → 바뀌면 "다시 불러와" 신호 ──
+class Hub:
+    def __init__(self):
+        self.rooms: Dict[str, Set[WebSocket]] = {}
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+
+    async def send(self, room_id, msg):
+        for ws in list(self.rooms.get(room_id, ())):
+            try:
+                await ws.send_json(msg)
+            except Exception:
+                self.rooms[room_id].discard(ws)
+
+    def notify(self, room_id, kind, **extra):
+        msg = {"type": kind, "roomId": room_id, **extra}
+        try:
+            asyncio.get_running_loop().create_task(self.send(room_id, msg))
+        except RuntimeError:                         # 일반 함수(스레드) 안에서 불렸을 때
+            if self.loop:
+                asyncio.run_coroutine_threadsafe(self.send(room_id, msg), self.loop)
+
+
+hub = Hub()
+
+
+@app.on_event("startup")
+async def _startup():
+    init_db()
+    seed.seed_demo()
+    hub.loop = asyncio.get_running_loop()
+
+
+@app.websocket("/ws/rooms/{roomId}")
+async def ws_room(ws: WebSocket, roomId: str):
+    await ws.accept()
+    hub.rooms.setdefault(roomId, set()).add(ws)
+    try:
+        while True:
+            await ws.receive_text()                  # 클라이언트 ping 용
+    except WebSocketDisconnect:
+        hub.rooms[roomId].discard(ws)
+
+
+# ── 공통 도우미 ─────────────────────────────────────────
+def err(code, error, message):
+    raise HTTPException(status_code=code, detail={"error": error, "message": message})
+
+
+def room_member(s: Session, room_id: str, member_id: Optional[str]):
+    room = s.get(Room, room_id)
+    if not room:
+        err(404, "room_not_found", "링크가 만료됐어요")
+    m = s.get(Member, member_id) if member_id else None
+    if not m or m.roomId != room_id:
+        err(403, "not_member", "이름을 입력하고 입장해 주세요")
+    return room, m
+
+
+def subtopics_of(s, room_id):
+    return s.exec(select(Subtopic).where(Subtopic.roomId == room_id).order_by(Subtopic.orderNo)).all()
+
+
+def flags_of(m):
+    return [f for f in (m.cautionFlags or "").split(",") if f]
+
+
+def d_day(room):
+    return (room.dueDate - date.today()).days if room.dueDate else None
+
+
+# ════════════════════════════════════════════════════════
+# ① 조사 계획 · 입장
+# ════════════════════════════════════════════════════════
+class RoomIn(BaseModel):
+    title: str                                   # 발표 주제
+    courseName: str = ""
+    guideText: str = ""
+    dueDate: Optional[date] = None
+    ownerName: str                               # 카카오 로그인 대신 이름으로
+
+
+@app.post("/rooms", summary="새 프로젝트 만들기 (발표 주제·강의명·마감일·안내문)")
+def create_room(body: RoomIn, s: Session = Depends(get_session)):
+    room = Room(title=body.title.strip(), topic=body.title.strip(), courseName=body.courseName.strip(),
+                guideText=body.guideText, dueDate=body.dueDate)
+    s.add(room); s.flush()
+    owner = Member(roomId=room.id, displayName=body.ownerName.strip() or "나", role="방 만든 사람")
+    s.add(owner); s.commit()
+    return {"roomId": room.id, "inviteCode": room.inviteCode, "memberId": owner.id}
+
+
+class SuggestIn(BaseModel):
+    teamClaim: str = ""                          # 팀이 먼저 쓰는 한 줄 주장 (선택)
+
+
+@app.post("/rooms/{roomId}/plan/suggest", summary="① AI 조사 소주제 추천 (소주제 + 검색 키워드 + 빠진 관점 질문)")
+def suggest_plan(roomId: str, body: SuggestIn = SuggestIn(), s: Session = Depends(get_session),
+                 x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    guide = room.guideText.strip() or f"발표 주제: {room.topic}\n강의: {room.courseName}"
+    try:
+        plan = ai.plan_research(guide, body.teamClaim)
+    except Exception:
+        err(503, "ai_busy", "AI가 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
+    used = {m.subtopicId for m in s.exec(select(Material).where(Material.roomId == roomId)).all()}
+    keep = [x for x in subtopics_of(s, roomId) if not x.aiSuggested or x.id in used]   # 팀이 쓴 것·자료 있는 것은 유지
+    for x in subtopics_of(s, roomId):
+        if x not in keep:
+            for a in s.exec(select(SubtopicAssignee).where(SubtopicAssignee.subtopicId == x.id)).all():
+                s.delete(a)
+            s.delete(x)
+    have = {x.title for x in keep}
+    n = len(keep)
+    for it in plan.get("subtopics", []):
+        if it["title"] in have:
+            continue
+        n += 1
+        s.add(Subtopic(roomId=roomId, title=it["title"], keywords=to_text(it.get("keywords", [])), aiSuggested=True, orderNo=n))
+    if body.teamClaim.strip():
+        room.teamClaim = body.teamClaim.strip()
+    room.perspectiveHints = to_text(plan.get("perspectiveQuestions", []))
+    s.add(room); s.commit()
+    hub.notify(roomId, "subtopics")
+    return {"subtopics": subtopics_out(s, roomId), "perspectiveQuestions": to_list(room.perspectiveHints)}
+
+
+def subtopics_out(s, roomId):
+    return [{"id": x.id, "title": x.title, "keywords": to_list(x.keywords), "aiSuggested": x.aiSuggested,
+             "assignees": assignee_names(s, x.id)} for x in subtopics_of(s, roomId)]
+
+
+class SubtopicIn(BaseModel):
+    id: Optional[str] = None                     # 기존 소주제면 id, 새로 추가면 비움
+    title: str
+    keywords: List[str] = []
+
+
+class SubtopicsIn(BaseModel):
+    items: List[SubtopicIn]
+    confirm: bool = True                         # '역할 분담 →' 누르면 조사 계획 확정
+
+
+@app.put("/rooms/{roomId}/subtopics", summary="① 소주제 확정·수정 (팀이 고친 건 'AI 제안 수정'으로 셈)")
+def set_subtopics(roomId: str, body: SubtopicsIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    old = {x.id: x for x in subtopics_of(s, roomId)}
+    for i, it in enumerate(body.items, 1):
+        st = old.pop(it.id, None) if it.id else None
+        if st is None:
+            st = Subtopic(roomId=roomId, title=it.title, keywords=to_text(it.keywords), orderNo=i)
+        else:
+            if st.aiSuggested and (st.title != it.title or to_list(st.keywords) != it.keywords):
+                st.aiSuggested = False
+                room.aiEditCount += 1
+            st.title, st.keywords, st.orderNo = it.title, to_text(it.keywords), i
+        s.add(st)
+    for st in old.values():                      # 지운 소주제: 자료는 미분류로, 담당·점검 정리
+        if st.aiSuggested:
+            room.aiEditCount += 1
+        for m in s.exec(select(Material).where(Material.subtopicId == st.id)).all():
+            m.subtopicId = None; s.add(m)
+        for a in s.exec(select(SubtopicAssignee).where(SubtopicAssignee.subtopicId == st.id)).all():
+            s.delete(a)
+        for c in s.exec(select(CheckIssue).where(CheckIssue.subtopicId == st.id)).all():
+            s.delete(c)
+        s.delete(st)
+    if body.confirm:
+        room.planConfirmed = True
+    s.add(room); s.commit()
+    hub.notify(roomId, "subtopics")
+    return {"subtopics": subtopics_out(s, roomId)}
+
+
+@app.get("/join/{inviteCode}", summary="초대 링크 열기 (방 이름·팀원 보여주기)")
+def join_info(inviteCode: str, s: Session = Depends(get_session)):
+    room = s.exec(select(Room).where(Room.inviteCode == inviteCode)).first()
+    if not room:
+        err(404, "room_not_found", "링크가 만료됐어요")
+    members = s.exec(select(Member).where(Member.roomId == room.id)).all()
+    return {"roomId": room.id, "title": room.title, "courseName": room.courseName, "topic": room.topic,
+            "dueDate": room.dueDate, "dDay": d_day(room),
+            "members": [{"id": m.id, "displayName": m.displayName, "role": m.role} for m in members]}
+
+
+@app.post("/guide/extract", summary="과제 안내문 파일(PDF·TXT) → 글자")
+async def guide_extract(request: Request):
+    form = await request.form()
+    f = form.get("file")
+    if not f or isinstance(f, str):
+        err(400, "file_required", "파일을 골라주세요")
+    data = await f.read()
+    name = (f.filename or "").lower()
+    if name.endswith(".pdf"):
+        import io
+        from pypdf import PdfReader
+        text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages[:15])
+    else:
+        text = data.decode("utf-8", errors="ignore")
+    return {"text": text.strip()[:8000]}
+
+
+class DemoIn(BaseModel):
+    displayName: str = "체험 사용자"
+
+
+@app.post("/demo/enter", summary="데모 프로젝트 둘러보기 (이름만 넣으면 데모 방에 팀원으로 입장)")
+def demo_enter(body: DemoIn = DemoIn(), s: Session = Depends(get_session)):
+    room = s.exec(select(Room).where(Room.isDemo == True)).first()  # noqa: E712
+    if not room:
+        seed.seed_demo()
+        room = s.exec(select(Room).where(Room.isDemo == True)).first()  # noqa: E712
+    m = Member(roomId=room.id, displayName=body.displayName.strip() or "체험 사용자")
+    s.add(m); s.commit()
+    hub.notify(room.id, "members")
+    return {"roomId": room.id, "memberId": m.id, "title": room.title}
+
+
+STEPS = ["조사 계획", "역할 분담", "자료 수집", "자료 점검", "발표 구성"]
+
+
+def stage_of(s, room):
+    """지금 몇 단계인지 (1~5)"""
+    subs = subtopics_of(s, room.id)
+    if not room.planConfirmed or not subs:
+        return 1
+    if not s.exec(select(SubtopicAssignee).where(SubtopicAssignee.subtopicId.in_([x.id for x in subs]))).first():
+        return 2
+    if not s.exec(select(CheckIssue).where(CheckIssue.roomId == room.id)).first():
+        return 3
+    if not room.keyMessage and not s.exec(select(OutlineItem).where(OutlineItem.roomId == room.id)).first():
+        return 4
+    return 5
+
+
+class MyRoomsIn(BaseModel):
+    memberIds: List[str]                         # 이 브라우저에 저장된 내 참여 정보
+
+
+@app.post("/my-rooms", summary="홈: 참여 프로젝트 목록 (브라우저에 저장된 memberId로 찾음)")
+def my_rooms(body: MyRoomsIn, s: Session = Depends(get_session)):
+    out = []
+    for mid in dict.fromkeys(body.memberIds):
+        m = s.get(Member, mid)
+        room = s.get(Room, m.roomId) if m else None
+        if not room:
+            continue
+        st = stage_of(s, room)
+        out.append({"roomId": room.id, "memberId": m.id, "title": room.title, "courseName": room.courseName,
+                    "dueDate": room.dueDate, "dDay": d_day(room), "stage": st, "stageLabel": STEPS[st - 1],
+                    "memberCount": len(s.exec(select(Member).where(Member.roomId == room.id)).all()),
+                    "isDemo": room.isDemo})
+    out.sort(key=lambda r: (r["dDay"] is None, r["dDay"] if r["dDay"] is not None else 0))
+    return {"rooms": out}
+
+
+class JoinIn(BaseModel):
+    displayName: str
+
+
+@app.post("/join/{inviteCode}", summary="초대 링크로 입장 (이름만)")
+def join(inviteCode: str, body: JoinIn, s: Session = Depends(get_session)):
+    room = s.exec(select(Room).where(Room.inviteCode == inviteCode)).first()
+    if not room:
+        err(404, "room_not_found", "링크가 만료됐어요")
+    m = Member(roomId=room.id, displayName=body.displayName.strip() or "팀원")
+    s.add(m); s.commit()
+    hub.notify(room.id, "members")
+    return {"roomId": room.id, "memberId": m.id, "title": room.title}
+
+
+# ════════════════════════════════════════════════════════
+# ② 역할 분담 (소주제마다 여러 명)
+# ════════════════════════════════════════════════════════
+class AssignIn(BaseModel):
+    memberId: Optional[str] = None               # 비우면 나
+
+
+def target_member(s, st, me, member_id):
+    if not member_id or member_id == me.id:
+        return me
+    t = s.get(Member, member_id)
+    if not t or t.roomId != st.roomId:
+        err(400, "bad_member", "팀원을 다시 골라주세요")
+    return t
+
+
+@app.post("/subtopics/{subtopicId}/assignees", summary="② 담당자 지정 (나 또는 다른 팀원, 여러 명 가능)")
+def take_subtopic(subtopicId: str, body: AssignIn = AssignIn(), s: Session = Depends(get_session),
+                  x_member_id: str = Header(None)):
+    st = s.get(Subtopic, subtopicId) or err(404, "subtopic_not_found", "소주제를 찾을 수 없어요")
+    _, me = room_member(s, st.roomId, x_member_id)
+    m = target_member(s, st, me, body.memberId)
+    if not s.get(SubtopicAssignee, (st.id, m.id)):
+        s.add(SubtopicAssignee(subtopicId=st.id, memberId=m.id)); s.commit()
+    hub.notify(st.roomId, "assignees")
+    return {"subtopicId": st.id, "assignees": assignee_names(s, st.id)}
+
+
+@app.delete("/subtopics/{subtopicId}/assignees", summary="② 담당자 빼기 (?memberId= 비우면 나)")
+def leave_subtopic(subtopicId: str, memberId: Optional[str] = None, s: Session = Depends(get_session),
+                   x_member_id: str = Header(None)):
+    st = s.get(Subtopic, subtopicId) or err(404, "subtopic_not_found", "소주제를 찾을 수 없어요")
+    _, me = room_member(s, st.roomId, x_member_id)
+    m = target_member(s, st, me, memberId)
+    a = s.get(SubtopicAssignee, (st.id, m.id))
+    if a:
+        s.delete(a); s.commit()
+    hub.notify(st.roomId, "assignees")
+    return {"subtopicId": st.id, "assignees": assignee_names(s, st.id)}
+
+
+def assignee_names(s, subtopic_id):
+    rows = s.exec(select(SubtopicAssignee).where(SubtopicAssignee.subtopicId == subtopic_id)).all()
+    return [{"id": r.memberId, "displayName": s.get(Member, r.memberId).displayName} for r in rows]
+
+
+# ════════════════════════════════════════════════════════
+# ③ 자료 수집
+# ════════════════════════════════════════════════════════
+MATERIAL_FORM = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+    "type": "object", "required": ["inputType"],
+    "properties": {
+        "inputType": {"type": "string", "description": "link | capture | pdf | memo"},
+        "url": {"type": "string"},
+        "memoText": {"type": "string"},
+        "retryOf": {"type": "string", "description": "읽기 실패한 자료 id (캡처로 다시 올릴 때)"},
+        "files": {"type": "array", "items": {"type": "string", "format": "binary"},
+                  "description": "캡처·PDF (링크만 올릴 땐 비워두기)"}}}}}}}
+
+
+@app.post("/rooms/{roomId}/materials", status_code=201, summary="③ 자료 던지기 (링크·캡처·PDF·메모) → 요약·소주제·출처",
+          openapi_extra=MATERIAL_FORM)
+async def add_material(roomId: str, request: Request, x_member_id: str = Header(None), s: Session = Depends(get_session)):
+    form = await request.form()                  # 폼을 직접 읽음 (Swagger 빈 파일 칸 '' 무시)
+    inputType = (form.get("inputType") or "").strip()
+    url = (form.get("url") or "").strip() or None
+    memoText = (form.get("memoText") or "").strip() or None
+    retryOf = (form.get("retryOf") or "").strip() or None
+    files = [f for f in form.getlist("files") if not isinstance(f, str) and getattr(f, "filename", "")]
+    if inputType not in ("link", "capture", "pdf", "memo"):
+        err(400, "bad_input_type", "inputType은 link·capture·pdf·memo 중 하나예요")
+    room, member = room_member(s, roomId, x_member_id)
+    subs = subtopics_of(s, roomId)
+    t0 = time.time()
+    mat = s.get(Material, retryOf) if retryOf else None
+    if not mat or mat.roomId != roomId:
+        mat = Material(roomId=roomId, addedByMemberId=member.id, inputType=inputType, url=url)
+    mat.inputType = inputType
+
+    payload = []
+    for f in files:
+        data = await f.read()
+        if len(data) > MAX_FILE_MB * 1024 * 1024:
+            err(400, "file_too_large", "파일을 나눠 올려주세요")
+        payload.append((data, f.content_type or ("application/pdf" if f.filename.lower().endswith(".pdf") else "image/png")))
+
+    text, title = "", ""
+    if inputType == "link":
+        if not url:
+            err(400, "url_required", "링크를 넣어주세요")
+        info = await run_in_threadpool(ai.extract_url, url)
+        text, title = info["text"], info["title"]
+        if len(text) < ai.MIN_TEXT and info.get("pdf_bytes"):
+            payload = [(info["pdf_bytes"], "application/pdf")]
+        elif len(text) < ai.MIN_TEXT:                    # 본문을 못 읽음 → 캡처 요청
+            mat.title, mat.status = title or url, "읽기실패"
+            mat.processingSec = round(time.time() - t0, 1)
+            s.add(mat); s.commit()
+            hub.notify(roomId, "materials")
+            return {"materialId": mat.id, "status": "읽기실패", "message": "캡처를 올려주세요",
+                    "title": mat.title, "processingSec": mat.processingSec}
+    elif inputType == "memo":
+        text = memoText or ""
+    elif not payload:
+        err(400, "file_required", "캡처나 PDF 파일을 올려주세요")
+
+    try:
+        r, _ = await run_in_threadpool(ai.classify, room.topic, [x.title for x in subs], text, title, payload or None)
+    except Exception:                                    # AI 지연·오류 → 처리중으로 두고 나중에 재시도
+        mat.status = "처리중"; s.add(mat); s.commit()
+        return {"materialId": mat.id, "status": "처리중", "message": "정리 중이에요. 잠시 후 다시 확인해 주세요"}
+
+    by_name = {x.title: x for x in subs}
+    main = by_name.get(r.get("subtopic")) if r.get("related", True) else None
+    mat.title = r.get("title") or title or (url or "메모")
+    mat.summary = "\n".join(r.get("summary", [])[:3])
+    mat.subtopicId = main.id if main else None
+    mat.sourceType = r.get("sourceType", "")
+    mat.publisher = r.get("publisher") or ""
+    mat.publishedAt = r.get("publishedAt")
+    flags = list(r.get("cautionFlags") or [])
+    if mat.publishedAt and mat.publishedAt[:4].isdigit() and date.today().year - int(mat.publishedAt[:4]) >= OLD_YEARS:
+        flags.append("오래됨")
+    mat.cautionFlags = ",".join(dict.fromkeys(flags))
+    mat.status = "완료"
+    mat.processingSec = round(time.time() - t0, 1)
+    s.add(mat); s.commit()
+    hub.notify(roomId, "materials", materialId=mat.id)
+    return {"materialId": mat.id, "status": "완료", **material_out(s, mat, member.id)}
+
+
+def material_out(s, m, me=None, detail=True):
+    names = {x.id: x.displayName for x in s.exec(select(Member).where(Member.roomId == m.roomId)).all()}
+    st = s.get(Subtopic, m.subtopicId) if m.subtopicId else None
+    out = {"id": m.id, "title": m.title, "inputType": m.inputType, "url": m.url, "status": m.status,
+           "subtopic": {"id": st.id, "title": st.title} if st else None,
+           "sourceType": m.sourceType, "publisher": m.publisher, "publishedAt": m.publishedAt,
+           "cautionFlags": [{"flag": f, "message": CAUTION.get(f, f)} for f in flags_of(m)],
+           "isKey": m.isKey, "addedBy": names.get(m.addedByMemberId),
+           "createdAt": m.createdAt.isoformat() if m.createdAt else None}
+    notes = s.exec(select(MaterialNote).where(MaterialNote.materialId == m.id)).all()
+    out["reviewedCount"] = sum(n.reviewed for n in notes)
+    out["noteCount"] = sum(bool(n.note.strip()) for n in notes)
+    if detail:
+        out["summary"] = [x for x in m.summary.split("\n") if x]
+        out["processingSec"] = m.processingSec
+        out["notes"] = [{"memberId": n.memberId, "displayName": names.get(n.memberId), "note": n.note,
+                         "reviewed": n.reviewed, "isMine": n.memberId == me,
+                         "updatedAt": n.updatedAt.isoformat()} for n in notes]
+    return out
+
+
+@app.get("/rooms/{roomId}/materials", summary="③ 자료 목록 (소주제로 거르기: ?subtopicId= / 미분류: ?subtopicId=none)")
+def list_materials(roomId: str, subtopicId: Optional[str] = None, s: Session = Depends(get_session),
+                   x_member_id: str = Header(None)):
+    room_member(s, roomId, x_member_id)
+    q = select(Material).where(Material.roomId == roomId)
+    if subtopicId == "none":
+        q = q.where(Material.subtopicId == None)  # noqa: E711
+    elif subtopicId:
+        q = q.where(Material.subtopicId == subtopicId)
+    return {"materials": [material_out(s, m, x_member_id, detail=False)
+                          for m in s.exec(q.order_by(Material.createdAt.desc())).all()]}
+
+
+@app.get("/materials/{materialId}", summary="③ 자료 상세 (요약·출처·주의 + 팀원의 생각)")
+def get_material(materialId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    mat = s.get(Material, materialId) or err(404, "material_not_found", "자료를 찾을 수 없어요")
+    room_member(s, mat.roomId, x_member_id)
+    return material_out(s, mat, x_member_id)
+
+
+class MaterialPatch(BaseModel):
+    subtopicId: Optional[str] = None
+    unsort: bool = False
+    isKey: Optional[bool] = None
+
+
+@app.patch("/materials/{materialId}", summary="③ 소주제 옮기기(=AI 분류 수정) · ⭐ 핵심 자료")
+def patch_material(materialId: str, body: MaterialPatch, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    mat = s.get(Material, materialId) or err(404, "material_not_found", "자료를 찾을 수 없어요")
+    room, _ = room_member(s, mat.roomId, x_member_id)
+    before = mat.subtopicId
+    if body.unsort:
+        mat.subtopicId = None
+    elif body.subtopicId:
+        st = s.get(Subtopic, body.subtopicId)
+        if not st or st.roomId != mat.roomId:
+            err(400, "bad_subtopic", "소주제를 다시 골라주세요")
+        mat.subtopicId = st.id
+    if mat.subtopicId != before:
+        room.aiEditCount += 1; s.add(room)
+    if body.isKey is not None:
+        mat.isKey = body.isKey
+    s.add(mat); s.commit()
+    hub.notify(mat.roomId, "materials", materialId=mat.id)
+    return material_out(s, mat, x_member_id)
+
+
+class NoteIn(BaseModel):
+    note: Optional[str] = None
+    reviewed: Optional[bool] = None
+
+
+@app.put("/materials/{materialId}/note", summary="③ 팀원의 생각 쓰기 · 원문 검토 완료 체크 (내 것)")
+def put_note(materialId: str, body: NoteIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    mat = s.get(Material, materialId) or err(404, "material_not_found", "자료를 찾을 수 없어요")
+    _, m = room_member(s, mat.roomId, x_member_id)
+    n = s.exec(select(MaterialNote).where(MaterialNote.materialId == mat.id, MaterialNote.memberId == m.id)).first() \
+        or MaterialNote(materialId=mat.id, memberId=m.id)
+    if body.note is not None:
+        n.note = body.note.strip()
+    if body.reviewed is not None:
+        n.reviewed = body.reviewed
+    n.updatedAt = datetime.now(timezone.utc)
+    s.add(n); s.commit()
+    hub.notify(mat.roomId, "notes", materialId=mat.id)
+    return material_out(s, mat, m.id)
+
+
+# ════════════════════════════════════════════════════════
+# ④ 자료 점검 — 판정은 코드 규칙, AI는 질문·검색어만
+# ════════════════════════════════════════════════════════
+def rule_issues(st, mats):
+    """소주제 하나 → [(state, issueType, reason)] (빈 목록이면 양호)"""
+    done = [m for m in mats if m.status == "완료"]
+    trust = [m for m in done if m.sourceType in TRUST]
+    out = []
+    if not done:
+        out.append(("보완 필요", "조사 누락", "아직 정리된 자료가 없어요"))
+    elif len(done) < MIN_COUNT or len(trust) < MIN_TRUST:
+        why = []
+        if len(done) < MIN_COUNT:
+            why.append(f"자료 {len(done)}건 (기준 {MIN_COUNT}건)")
+        if len(trust) < MIN_TRUST:
+            why.append("언론·학술·공공기관 자료가 없어요")
+        out.append(("보완 필요", "근거 부족", " · ".join(why)))
+    elif len({m.sourceType for m in done}) == 1:
+        out.append(("보완 필요", "관점 누락", f"자료 {len(done)}건이 모두 '{done[0].sourceType}' 출처예요"))
+    old = [m for m in done if "오래됨" in flags_of(m)]
+    if old:
+        out.append(("확인 필요", "자료 주의", " · ".join(f"'{m.title[:20]}' {CAUTION['오래됨']}" for m in old[:3])))
+    src = [(m, f) for m in done for f in flags_of(m) if f in ("원출처확인", "정보부족")]
+    if src:
+        out.append(("확인 필요", "출처 확인", " · ".join(f"'{m.title[:20]}' {CAUTION[f]}" for m, f in src[:3])))
+    return out
+
+
+def flagged_ids(mats, itype):
+    want = {"자료 주의": {"오래됨"}, "출처 확인": {"원출처확인", "정보부족"}}.get(itype)
+    return [m.id for m in mats if want and want & set(flags_of(m))]
+
+
+def overall_state(issues):
+    states = {i[0] if isinstance(i, tuple) else i.state for i in issues}
+    return "보완 필요" if "보완 필요" in states else "확인 필요" if "확인 필요" in states else "양호"
+
+
+def issue_out(s, c, names=None):
+    st = s.get(Subtopic, c.subtopicId) if c.subtopicId else None
+    return {"id": c.id, "subtopic": {"id": st.id, "title": st.title} if st else None, "state": c.state,
+            "issueType": c.issueType, "reason": c.reason, "question": c.question, "questionType": c.questionType,
+            "leads": [l if isinstance(l, dict) else {"title": l, "hint": ""} for l in to_list(c.keywords)],
+            "decision": c.decision,
+            "decidedBy": (names or {}).get(c.decidedBy), "active": c.active}
+
+
+class CheckIn(BaseModel):
+    subtopicIds: Optional[List[str]] = None
+
+
+@app.post("/rooms/{roomId}/check", summary="④ 자료 점검 실행 (양호 / 보완 필요 / 확인 필요 + 생각해 볼 질문)")
+def run_check(roomId: str, body: CheckIn = CheckIn(), s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    subs = subtopics_of(s, roomId)
+    if not subs:
+        err(400, "no_subtopics", "소주제를 먼저 정해 주세요")
+    if body.subtopicIds:
+        subs = [x for x in subs if x.id in body.subtopicIds]
+    mats = s.exec(select(Material).where(Material.roomId == roomId)).all()
+    t0 = time.time()
+
+    found, need_q = [], []                       # found: (subtopic, state, type, reason, 기존 이슈 or None)
+    for st in subs:
+        ms = [m for m in mats if m.subtopicId == st.id]
+        olds = {c.issueType: c for c in s.exec(select(CheckIssue).where(CheckIssue.subtopicId == st.id)).all()}
+        hits = rule_issues(st, ms)
+        for state, itype, reason in hits:
+            old = olds.pop(itype, None)
+            found.append((st, state, itype, reason, old))
+            if not old or old.reason != reason or not old.question:
+                need_q.append({"key": f"{st.id}|{itype}", "subtopic": st.title, "issueType": itype, "reason": reason,
+                               "items": [(m.sourceType, m.title) for m in ms if m.status == "완료"]})
+        for c in olds.values():                  # 이번엔 안 걸림 → 판단이 있으면 기록만 남기고, 없으면 지움
+            if c.decision:
+                c.active = False; s.add(c)
+            else:
+                s.delete(c)
+    try:
+        q = ai.check_questions(room.topic, need_q)
+    except Exception:
+        q = {}
+    for st, state, itype, reason, old in found:
+        c = old or CheckIssue(roomId=roomId, subtopicId=st.id, issueType=itype, state=state)
+        qa = q.get(f"{st.id}|{itype}")
+        if qa or not c.question:
+            qa = qa or {}
+            c.question = qa.get("question") or f"{st.title}: {reason}. 팀은 어떻게 볼까요?"
+            c.questionType = qa.get("questionType") or "근거"
+            c.keywords = to_text(qa.get("leads") or [{"title": k, "hint": "이 검색어로 찾아보세요."} for k in to_list(st.keywords)])
+        if old and old.reason != reason:         # 상황이 바뀌면 판단을 다시 받음
+            c.decision, c.decidedBy, c.decidedAt = None, None, None
+        c.state, c.reason, c.active = state, reason, True
+        s.add(c)
+    s.commit()
+    hub.notify(roomId, "check")
+    result = check_result(s, roomId)
+    result["processingSec"] = round(time.time() - t0, 1)
+    return result
+
+
+def check_result(s, roomId):
+    names = {x.id: x.displayName for x in s.exec(select(Member).where(Member.roomId == roomId)).all()}
+    issues = s.exec(select(CheckIssue).where(CheckIssue.roomId == roomId).order_by(CheckIssue.createdAt)).all()
+    out = []
+    mats = s.exec(select(Material).where(Material.roomId == roomId, Material.status == "완료")).all()
+    for st in subtopics_of(s, roomId):
+        mine = [c for c in issues if c.subtopicId == st.id and c.active]
+        state = overall_state(mine)
+        out.append({"id": st.id, "title": st.title, "state": state,
+                    "materialCount": sum(m.subtopicId == st.id for m in mats),
+                    "comment": STATE_COMMENT[state],
+                    "issues": [issue_out(s, c, names) for c in mine]})
+    last = max((c.createdAt for c in issues), default=None)
+    return {"checkedAt": last.isoformat() if last else None, "subtopics": out,
+            "summary": {k: sum(x["state"] == k for x in out) for k in ("양호", "보완 필요", "확인 필요")},
+            "undecided": sum(1 for c in issues if c.active and not c.decision)}
+
+
+@app.get("/rooms/{roomId}/check", summary="④ 마지막 점검 결과 보기 (AI 다시 안 부름)")
+def get_check(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room_member(s, roomId, x_member_id)
+    return check_result(s, roomId)
+
+
+class DecisionIn(BaseModel):
+    decision: Optional[str]                      # 추가 조사 | 충분 | 팀과 검토 | null(취소)
+
+
+@app.patch("/check-issues/{issueId}", summary="④ 팀원의 판단 (추가 조사 / 충분 / 팀과 검토)")
+def decide(issueId: str, body: DecisionIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    c = s.get(CheckIssue, issueId) or err(404, "issue_not_found", "점검 결과를 찾을 수 없어요")
+    _, m = room_member(s, c.roomId, x_member_id)
+    if body.decision is not None and body.decision not in DECISIONS:
+        err(400, "bad_decision", "추가 조사·충분·팀과 검토 중에서 골라주세요")
+    c.decision = body.decision
+    c.decidedBy = m.id if body.decision else None
+    c.decidedAt = datetime.now(timezone.utc) if body.decision else None
+    s.add(c); s.commit()
+    hub.notify(c.roomId, "check")
+    return issue_out(s, c, {m.id: m.displayName})
+
+
+@app.get("/check-issues/{issueId}", summary="④ 보완 내용 상세 (이유·확인할 자료·생각해 볼 질문·찾아볼 근거)")
+def issue_detail(issueId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    c = s.get(CheckIssue, issueId) or err(404, "issue_not_found", "점검 결과를 찾을 수 없어요")
+    room_member(s, c.roomId, x_member_id)
+    names = {x.id: x.displayName for x in s.exec(select(Member).where(Member.roomId == c.roomId)).all()}
+    mats = [m for m in s.exec(select(Material).where(Material.subtopicId == c.subtopicId)).all() if m.status == "완료"]
+    pick = set(flagged_ids(mats, c.issueType))
+    show = [m for m in mats if m.id in pick] if pick else mats
+    out = issue_out(s, c, names)
+    out["materialCount"] = len(mats)
+    out["materials"] = [{"id": m.id, "title": m.title, "publisher": m.publisher, "sourceType": m.sourceType,
+                         "url": m.url, "cautionFlags": flags_of(m)} for m in show]
+    return out
+
+
+@app.get("/rooms/{roomId}/questions", summary="④→⑤ 발표 전 답해 볼 질문 모음")
+def questions(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    issues = s.exec(select(CheckIssue).where(CheckIssue.roomId == roomId, CheckIssue.question != "")).all()
+    titles = {x.id: x.title for x in subtopics_of(s, roomId)}
+    out = [{"from": "자료 점검", "subtopic": titles.get(c.subtopicId), "questionType": c.questionType,
+            "question": c.question, "decision": c.decision} for c in issues]
+    out += [{"from": "조사 계획", "subtopic": None, "questionType": "관점", "question": q, "decision": None}
+            for q in to_list(room.perspectiveHints)]
+    review = json.loads(room.keyMessageReview) if room.keyMessageReview else {}  # noqa
+    if review.get("question"):
+        out.append({"from": "핵심 메시지", "subtopic": None, "questionType": "반대 입장",
+                    "question": review["question"], "decision": None})
+    return {"questions": out}
+
+
+# ════════════════════════════════════════════════════════
+# ⑤ 발표 구성 — 핵심 메시지는 팀이 쓰고, AI는 근거만 셈
+# ════════════════════════════════════════════════════════
+class KeyMessageIn(BaseModel):
+    keyMessage: str
+    review: bool = False                         # True면 AI 근거 검토도 함 (지금 화면에선 안 씀)
+
+
+@app.post("/rooms/{roomId}/key-message/draft", summary="⑤ AI가 제안한 메시지 초안 (자료 요약 + 팀원 의견 참고)")
+def key_message_draft(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    mats = s.exec(select(Material).where(Material.roomId == roomId, Material.status == "완료")).all()
+    notes = [n.note for n in s.exec(select(MaterialNote).join(Material).where(Material.roomId == roomId)).all() if n.note]
+    try:
+        room.keyMessageDraft = ai.draft_key_message(room.topic, [{"title": x.title, "summary": x.summary} for x in mats], notes)
+    except Exception:
+        err(503, "ai_busy", "AI가 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
+    room.draftNoteCount = len(notes)
+    s.add(room); s.commit()
+    hub.notify(roomId, "keyMessage")
+    return key_message_out(s, room)
+
+
+@app.get("/rooms/{roomId}/notes", summary="⑤ 팀원 의견 모아 보기 (초안 참고용)")
+def all_notes(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room_member(s, roomId, x_member_id)
+    names = {x.id: x.displayName for x in s.exec(select(Member).where(Member.roomId == roomId)).all()}
+    rows = s.exec(select(MaterialNote, Material).join(Material).where(Material.roomId == roomId)).all()
+    return {"notes": [{"materialId": mt.id, "materialTitle": mt.title, "displayName": names.get(n.memberId), "note": n.note}
+                      for n, mt in rows if n.note]}
+
+
+@app.put("/rooms/{roomId}/key-message", summary="⑤ 핵심 메시지 저장 → AI 근거 검토 (뒷받침 n건 · 반대 n건)")
+def key_message(roomId: str, body: KeyMessageIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    room.keyMessage = body.keyMessage.strip()
+    mats = s.exec(select(Material).where(Material.roomId == roomId, Material.status == "완료")).all()
+    review = {"support": [], "counter": [], "question": ""}
+    if room.keyMessage and body.review:
+        try:
+            review = ai.review_key_message(room.keyMessage, [{"id": m.id, "title": m.title, "summary": m.summary} for m in mats])
+        except Exception:
+            review["question"] = "AI 검토가 잠시 안 돼요. 잠시 후 다시 저장해 주세요"
+    room.keyMessageReview = json.dumps(review, ensure_ascii=False)
+    s.add(room); s.commit()
+    hub.notify(roomId, "keyMessage")
+    return key_message_out(s, room)
+
+
+def key_message_out(s, room):
+    r = json.loads(room.keyMessageReview) if room.keyMessageReview else {"support": [], "counter": [], "question": ""}
+    pick = lambda ids: [{"id": m.id, "title": m.title} for m in (s.get(Material, i) for i in ids) if m]  # noqa: E731
+    sup, cnt = pick(r.get("support", [])), pick(r.get("counter", []))
+    return {"keyMessage": room.keyMessage, "draft": room.keyMessageDraft, "draftNoteCount": room.draftNoteCount,
+            "support": sup, "counter": cnt, "question": r.get("question", ""),
+            "label": f"뒷받침 자료 {len(sup)}건, 반대 근거 {len(cnt)}건" if room.keyMessage else ""}
+
+
+class OutlineItemIn(BaseModel):
+    title: str
+    description: str = ""
+    materialIds: List[str] = []
+
+
+class OutlineIn(BaseModel):
+    items: List[OutlineItemIn]
+
+
+@app.put("/rooms/{roomId}/outline", summary="⑤ 발표 목차 저장 (목차마다 쓸 자료 연결)")
+def put_outline(roomId: str, body: OutlineIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room_member(s, roomId, x_member_id)
+    for o in s.exec(select(OutlineItem).where(OutlineItem.roomId == roomId)).all():
+        for link in s.exec(select(OutlineMaterial).where(OutlineMaterial.outlineItemId == o.id)).all():
+            s.delete(link)
+        s.delete(o)
+    s.flush()
+    for i, it in enumerate(body.items, 1):
+        o = OutlineItem(roomId=roomId, orderNo=i, title=it.title, description=it.description)
+        s.add(o); s.flush()
+        for mid in dict.fromkeys(it.materialIds):
+            m = s.get(Material, mid)
+            if m and m.roomId == roomId:
+                s.add(OutlineMaterial(outlineItemId=o.id, materialId=mid))
+    s.commit()
+    hub.notify(roomId, "outline")
+    return outline_out(s, roomId)
+
+
+def reference_line(m):
+    """참고문헌 한 줄: 발행처 (연도). 제목. URL"""
+    year = (m.publishedAt or "")[:4] or "n.d."
+    who = m.publisher or m.sourceType or "출처 미상"
+    return f"{who} ({year}). {m.title}." + (f" {m.url}" if m.url else "")
+
+
+@app.get("/rooms/{roomId}/outline", summary="⑤ 발표 목차 + 참고문헌 자동 정리")
+def get_outline(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room_member(s, roomId, x_member_id)
+    return outline_out(s, roomId)
+
+
+def outline_out(s, roomId):
+    items, used = [], {}
+    for o in s.exec(select(OutlineItem).where(OutlineItem.roomId == roomId).order_by(OutlineItem.orderNo)).all():
+        ms = [s.get(Material, l.materialId) for l in
+              s.exec(select(OutlineMaterial).where(OutlineMaterial.outlineItemId == o.id)).all()]
+        ms = [m for m in ms if m]
+        for m in ms:
+            used[m.id] = m
+        items.append({"id": o.id, "orderNo": o.orderNo, "title": o.title, "description": o.description,
+                      "materials": [{"id": m.id, "title": m.title, "sourceType": m.sourceType} for m in ms]})
+    refs = sorted(used.values(), key=lambda m: (m.publisher or m.sourceType or "힣", m.publishedAt or ""))
+    return {"items": items, "references": [reference_line(m) for m in refs]}
+
+
+@app.get("/rooms/{roomId}/export", summary="⑤ 발표 개요 내보내기 (마크다운 글)")
+def export(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    o = outline_out(s, roomId)
+    km = key_message_out(s, room)
+    lines = [f"# {room.title}", f"{room.courseName} · 마감 {room.dueDate or '-'}", "",
+             "## 팀이 확정한 핵심 메시지", km["keyMessage"] or "(아직 없음)"]
+    if km["label"]:
+        lines.append(f"> 근거 검토: {km['label']}")
+    lines += ["", "## 발표 목차"]
+    for it in o["items"]:
+        lines.append(f"{it['orderNo']}. **{it['title']}**" + (f" — {it['description']}" if it["description"] else ""))
+        for m in it["materials"]:
+            lines.append(f"   - {m['title']} ({m['sourceType'] or '출처 미상'})")
+    lines += ["", "## 참고문헌"] + [f"- {r}" for r in o["references"]]
+    qs = questions(roomId, s, x_member_id)["questions"]
+    if qs:
+        lines += ["", "## 발표 전 답해 볼 질문"] + [f"- {q['question']}" for q in qs]
+    return {"filename": f"{room.title}_발표개요.md", "markdown": "\n".join(lines)}
+
+
+# ════════════════════════════════════════════════════════
+# 홈 대시보드
+# ════════════════════════════════════════════════════════
+@app.get("/rooms/{roomId}/dashboard", summary="홈 대시보드 (D-day · 소주제별 상태·담당 · 팀이 직접 한 것)")
+def dashboard(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, me = room_member(s, roomId, x_member_id)
+    members = s.exec(select(Member).where(Member.roomId == roomId)).all()
+    mats = s.exec(select(Material).where(Material.roomId == roomId).order_by(Material.createdAt.desc())).all()
+    issues = s.exec(select(CheckIssue).where(CheckIssue.roomId == roomId, CheckIssue.active == True)).all()  # noqa: E712
+    notes = s.exec(select(MaterialNote).join(Material).where(Material.roomId == roomId)).all()
+    subs = []
+    for st in subtopics_of(s, roomId):
+        ms = [m for m in mats if m.subtopicId == st.id]
+        mine = [c for c in issues if c.subtopicId == st.id]
+        types = {}
+        for m in ms:
+            if m.status == "완료" and m.sourceType:
+                types[m.sourceType] = types.get(m.sourceType, 0) + 1
+        subs.append({"id": st.id, "title": st.title, "keywords": to_list(st.keywords), "aiSuggested": st.aiSuggested,
+                     "assignees": assignee_names(s, st.id),
+                     "materialCount": sum(m.status == "완료" for m in ms), "keyCount": sum(m.isKey for m in ms),
+                     "sourceTypes": types,
+                     "checkState": overall_state(mine) if mine or issues else None,   # 점검 전이면 null
+                     "liveState": overall_state(rule_issues(st, ms)),                 # 지금 자료 기준 규칙 판정
+                     "teamDecisions": [c.decision for c in mine if c.decision]})
+    st_no = stage_of(s, room)
+    my_subs = [x for x in subs if any(a["id"] == me.id for a in x["assignees"])]
+    return {
+        "room": {"id": room.id, "title": room.title, "courseName": room.courseName, "topic": room.topic,
+                 "dueDate": room.dueDate, "dDay": d_day(room), "inviteCode": room.inviteCode,
+                 "teamClaim": room.teamClaim, "guideText": room.guideText, "planConfirmed": room.planConfirmed,
+                 "perspectiveQuestions": to_list(room.perspectiveHints), "isDemo": room.isDemo},
+        "stage": st_no, "steps": STEPS,
+        "myTasks": [{"id": x["id"], "title": x["title"], "materialCount": x["materialCount"],
+                     "assignees": [a["displayName"] for a in x["assignees"]],
+                     "status": "추가 조사 필요" if x["liveState"] == "보완 필요" else
+                               "확인 필요" if x["liveState"] == "확인 필요" else "충분해요"} for x in my_subs],
+        "me": {"id": me.id, "displayName": me.displayName, "role": me.role},
+        "members": [{"id": m.id, "displayName": m.displayName, "role": m.role} for m in members],
+        "subtopics": subs,
+        "counts": {"materials": sum(m.status == "완료" for m in mats),
+                   "unsorted": sum(1 for m in mats if m.subtopicId is None and m.status == "완료"),
+                   "failed": sum(m.status == "읽기실패" for m in mats),
+                   "undecidedIssues": sum(1 for c in issues if not c.decision)},
+        "teamWork": {"reviewed": sum(n.reviewed for n in notes),            # 원문 확인 n
+                     "notes": sum(bool(n.note) for n in notes),              # 의견 n
+                     "decisions": sum(1 for c in issues if c.decision),      # 점검 판단 n
+                     "aiEdits": room.aiEditCount},                           # AI 제안 수정·거절 n
+        "recentMaterials": [material_out(s, m, me.id, detail=False) for m in mats[:5]],
+        "keyMessage": key_message_out(s, room),
+    }

@@ -1,0 +1,256 @@
+"""Took AI 처리 — 원칙: AI는 정리·질문만, 판단·주장은 팀
+- extract_url: 링크 → 본문 (웹·네이버 블로그·PDF·유튜브 자막)
+- classify: 본문 또는 캡처·PDF → 3줄 요약 + 소주제 + 출처 종류·발행처
+- plan_research: 과제 안내문 (+팀의 한 줄 주장) → 소주제·검색 키워드 + 빠진 관점 질문
+- check_questions: 점검에서 걸린 곳 → 생각해 볼 질문(근거·반대 입장·관점·연결) + 검색어
+- review_key_message: 팀이 쓴 핵심 메시지 → 뒷받침·반대 자료 세기 (판정은 안 함)
+- draft_key_message: 자료 요약 + 팀원 의견 → 핵심 메시지 초안 1문장 (팀이 고쳐서 확정)
+환경변수 TOOK_FAKE_AI=1 이면 Gemini를 부르지 않고 가짜 결과를 돌려준다 (API 키 없이 화면·흐름 테스트용)
+"""
+import io
+import json
+import os
+import re
+import time
+
+import requests
+
+MODEL = os.environ.get("TOOK_MODEL", "gemini-3.5-flash-lite")
+FAKE = os.environ.get("TOOK_FAKE_AI") == "1"
+MIN_TEXT = 300
+TIMEOUT = 15
+HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+           "Accept-Language": "ko-KR,ko;q=0.9"}
+SOURCE_TYPES = ["공공기관", "학술", "언론", "블로그SNS", "위키", "영상"]
+
+_client = None
+
+
+def client():
+    global _client
+    if _client is None:
+        from google import genai
+        _client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    return _client
+
+
+def ask_json(parts):
+    """Gemini에 JSON 응답 요청. 503·429면 기다렸다 재시도. 반환: (dict, 실제 처리 시간)"""
+    from google.genai import types
+    cfg = types.GenerateContentConfig(response_mime_type="application/json",
+                                      automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True))
+    for wait in [5, 15, 30, None]:
+        t = time.time()
+        try:
+            raw = client().models.generate_content(model=MODEL, contents=parts, config=cfg).text or "{}"
+            return json.loads(re.sub(r"```json|```", "", raw).strip()), time.time() - t
+        except json.JSONDecodeError:
+            return {}, time.time() - t
+        except Exception as e:
+            if wait and any(c in str(e) for c in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED")):
+                time.sleep(wait)
+                continue
+            raise
+
+
+# ── 링크 → 본문 ─────────────────────────────────────────
+def _meta(html, name):
+    m = re.search(r'<meta[^>]+(?:property|name)=["\']%s["\'][^>]+content=["\']([^"\']*)' % re.escape(name), html, re.I)
+    return m.group(1).strip() if m else ""
+
+
+def extract_url(url):
+    info = {"title": "", "text": "", "method": "웹페이지", "error": "", "pdf_bytes": None}
+    vid = re.search(r"(?:youtu\.be/|[?&]v=|/shorts/)([A-Za-z0-9_-]{11})", url)
+    if vid:
+        info["method"] = "유튜브 자막"
+        try:
+            r = requests.get("https://www.youtube.com/oembed", params={"url": url, "format": "json"}, timeout=TIMEOUT)
+            info["title"] = r.json().get("title", "") if r.ok else ""
+            from youtube_transcript_api import YouTubeTranscriptApi
+            try:
+                fetched = YouTubeTranscriptApi().fetch(vid.group(1), languages=["ko", "en"])
+            except AttributeError:
+                fetched = YouTubeTranscriptApi.get_transcript(vid.group(1), languages=["ko", "en"])
+            info["text"] = " ".join((s.text if hasattr(s, "text") else s["text"]).replace("\n", " ") for s in fetched)
+        except Exception as e:
+            info["error"] = f"자막 없음 ({type(e).__name__})"
+        return info
+    m = re.match(r"https?://blog\.naver\.com/([^/?#]+)/(\d+)", url)
+    fetch_url = f"https://m.blog.naver.com/{m.group(1)}/{m.group(2)}" if m else url
+    try:
+        r = requests.get(fetch_url, headers=HEADERS, timeout=TIMEOUT, allow_redirects=True)
+        if "pdf" in r.headers.get("content-type", "").lower() or fetch_url.lower().endswith(".pdf"):
+            info["method"] = "PDF"
+            info["pdf_bytes"] = r.content
+            try:
+                from pypdf import PdfReader
+                info["text"] = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(r.content)).pages[:15])
+            except Exception:
+                pass
+            return info
+        import trafilatura
+        html = r.text
+        t = re.search(r"<title>(.*?)</title>", html, re.S | re.I)
+        info["title"] = _meta(html, "og:title") or (t.group(1).strip() if t else "")
+        info["text"] = trafilatura.extract(html, include_comments=False, include_tables=False) or ""
+        if r.status_code >= 400:
+            info["error"] = f"HTTP {r.status_code}"
+    except Exception as e:
+        info["error"] = f"{type(e).__name__}"
+    return info
+
+
+# ── 요약·분류 ───────────────────────────────────────────
+def classify(topic, subtopics, text="", title="", files=None):
+    """files: [(bytes, mime)] 캡처·PDF.
+    반환: (dict(title, summary[3], subtopic, alsoFits[], related, sourceType, publisher, publishedAt, cautionFlags[]), 걸린 시간)"""
+    if FAKE:
+        return {"title": title or "가짜 자료 제목", "summary": ["첫째 줄", "둘째 줄", "셋째 줄"],
+                "subtopic": subtopics[0] if subtopics else None, "alsoFits": [], "related": True,
+                "sourceType": "언론", "publisher": "가짜일보", "publishedAt": None, "cautionFlags": []}, 0.1
+    st_list = "\n".join(f"- {s}" for s in subtopics) or "- (소주제 없음)"
+    prompt = f"""팀플 발표 주제는 "{topic}"이다. 아래 자료를 읽고 JSON으로만 답하라.
+조사 소주제:
+{st_list}
+판단 절차:
+1) 주제와 관련된 내용이 거의 없으면 subtopic은 null, related는 false.
+2) 관련 있으면 분량이 가장 많은 소주제를 subtopic으로 고르고, 함께 다루는 다른 소주제는 alsoFits에 넣는다.
+규칙:
+- subtopic, alsoFits 값은 위 소주제 이름을 그대로 쓴다.
+- title: 자료 제목 (없으면 내용으로 짧게 지음)
+- summary: 자료 내용만 근거로 한 3줄 요약 (문자열 3개). 지어내지 마라. 평가·의견을 넣지 마라.
+- sourceType: {SOURCE_TYPES} 중 하나 (출처를 보고 판단)
+- publisher: 발행한 언론사·기관·학술지·채널 이름. 모르면 ""
+- publishedAt: 작성·발행일을 알 수 있으면 YYYY-MM-DD, 모르면 null
+- cautionFlags: 해당하면 넣음 — "정보부족"(작성자·날짜 없음), "원출처확인"(위키·블로그·SNS가 다른 자료를 인용)
+형식: {{"title": "...", "summary": ["...", "...", "..."], "subtopic": "...", "alsoFits": [], "related": true, "sourceType": "...", "publisher": "", "publishedAt": null, "cautionFlags": []}}
+자료 제목: {title}
+자료 본문:
+{text[:30000]}"""
+    parts = []
+    if files:
+        from google.genai import types
+        parts = [types.Part.from_bytes(data=b, mime_type=m) for b, m in files]
+        prompt = prompt.replace("아래 자료를 읽고", "첨부한 캡처·파일을 읽고")
+    data, took = ask_json(parts + [prompt])
+    if data.get("subtopic") not in subtopics:
+        data["subtopic"] = None
+    data["alsoFits"] = [s for s in (data.get("alsoFits") or []) if s in subtopics and s != data["subtopic"]]
+    if data.get("sourceType") not in SOURCE_TYPES:
+        data["sourceType"] = ""
+    return data, took
+
+
+# ── ① 조사 계획 ─────────────────────────────────────────
+def plan_research(guide, team_claim=""):
+    """과제 안내문 → 주제·소주제(3~5개)·검색 키워드. 팀의 한 줄 주장이 있으면 '빠진 관점' 질문도 만든다(정답 X)."""
+    if FAKE:
+        return {"topic": "가짜 주제", "subtopics": [{"title": t, "keywords": [f"{t} 통계", f"{t} 사례"]}
+                                                 for t in ["현황", "원인", "사례", "대안"]],
+                "perspectiveQuestions": ["반대 입장에서는 이 주장을 어떻게 볼까요?"] if team_claim else []}
+    claim_part = f"""
+팀이 먼저 쓴 한 줄 주장: "{team_claim}"
+- perspectiveQuestions: 이 주장을 다룰 때 팀이 놓쳤을 수 있는 관점(이해관계자·반대 입장·다른 시기나 지역 등)을 떠올리게 하는 질문 2~3개.
+  반드시 '?'로 끝나는 질문으로 쓰고, 답이나 결론은 주지 마라. 주장을 고치거나 평가하지 마라.""" if team_claim.strip() else """
+- perspectiveQuestions: 빈 목록 []"""
+    data, _ = ask_json([f"""너는 대학생 발표 팀플의 '조사 계획' 도우미다. 결정은 팀이 하고, 너는 출발점만 제안한다.
+아래 과제 안내문을 읽고 JSON으로만 답하라.
+- topic: 발표 주제 한 줄 (안내문에 있는 표현 우선)
+- subtopics: 조사할 소주제 3~5개 [{{"title": 짧은 이름(10자 이내), "keywords": 이 소주제를 찾을 한국어 검색어 2~3개}}]
+  발표 시간·분량·제출물 같은 운영 요구사항은 소주제로 넣지 마라.{claim_part}
+형식: {{"topic": "...", "subtopics": [{{"title": "...", "keywords": ["..."]}}], "perspectiveQuestions": []}}
+과제 안내문:
+{guide}"""])
+    data["subtopics"] = [x for x in data.get("subtopics", []) if isinstance(x, dict) and x.get("title")][:6]
+    data["perspectiveQuestions"] = [q for q in data.get("perspectiveQuestions", []) if isinstance(q, str)][:3]
+    return data
+
+
+# ── ④ 자료 점검: 생각해 볼 질문 ─────────────────────────
+QUESTION_TYPES = ["근거", "반대 입장", "관점", "연결"]
+
+
+def check_questions(topic, issues):
+    """issues: [{"key", "subtopic", "issueType", "reason", "items": [(sourceType, title)]}]
+    → {key: {"question", "questionType", "leads": [{"title", "hint"}]}}. 판정은 코드가 이미 했고, AI는 질문·검색어만 만든다."""
+    if not issues:
+        return {}
+    if FAKE:
+        fake_type = {"조사 누락": "근거", "근거 부족": "근거", "관점 누락": "관점", "자료 주의": "연결", "출처 확인": "연결"}
+        return {i["key"]: {"question": f"{i['subtopic']}에서 '{i['reason']}'인데, 팀은 어떻게 생각하나요?",
+                           "questionType": fake_type.get(i["issueType"], "근거"),
+                           "leads": [{"title": f"{i['subtopic']} 관련 통계", "hint": "공공기관·학술 자료에서 수치를 찾아보세요."},
+                                     {"title": f"{i['subtopic']} 다른 입장", "hint": "반대하거나 다르게 보는 쪽의 자료를 찾아보세요."}]}
+                for i in issues}
+    body = "\n".join(
+        f"[{i['key']}] 소주제: {i['subtopic']} / 문제: {i['issueType']} / 이유: {i['reason']}\n"
+        + ("\n".join(f"  - [{s or '출처미상'}] {t}" for s, t in i["items"]) or "  - (자료 없음)")
+        for i in issues)
+    data, _ = ask_json([f"""너는 대학생 발표 팀플의 '자료 점검' 도우미다. 발표 주제는 "{topic}"이다.
+아래 항목은 규칙으로 이미 걸러진 곳이다. 판정은 끝났으니 다시 판단하지 말고, 팀이 스스로 생각하게 돕는 질문만 만든다.
+항목마다:
+- key: 대괄호 안의 값 그대로
+- questionType: {QUESTION_TYPES} 중 하나
+  · 근거 = 주장을 뒷받침할 자료·수치가 있는지 묻기 (조사 누락·근거 부족일 때 주로)
+  · 반대 입장 = 반대하거나 다르게 보는 쪽의 근거를 묻기
+  · 관점 = 빠진 이해관계자·시기·지역·출처 종류를 묻기 (관점 누락일 때 주로)
+  · 연결 = 이 자료가 발표 흐름·다른 소주제와 어떻게 이어지는지, 원출처는 무엇인지 묻기 (자료 주의·출처 확인일 때 주로)
+- question: 팀원에게 던지는 질문 1개. 반드시 '?'로 끝난다. 무엇이 빠졌는지 구체적으로 짚되 정답·결론·추천 자료는 주지 마라. 탓하거나 재촉하는 말투 금지.
+- leads: 팀이 스스로 더 찾아볼 근거의 '방향' 2개. [{{"title": 찾을 근거 이름(15자 이내), "hint": 어떤 종류의 자료를 어디서 찾으면 되는지 한 줄}}]
+  특정 결론이나 수치를 미리 말하지 마라. 방향만 준다.
+형식: {{"items": [{{"key": "...", "questionType": "...", "question": "...", "leads": [{{"title": "...", "hint": "..."}}]}}]}}
+{body}"""])
+    out = {}
+    for x in data.get("items", []):
+        if not isinstance(x, dict):
+            continue
+        qt = x.get("questionType") if x.get("questionType") in QUESTION_TYPES else "근거"
+        leads = [l for l in (x.get("leads") or []) if isinstance(l, dict) and l.get("title")][:3]
+        out[x.get("key")] = {"question": x.get("question", ""), "questionType": qt, "leads": leads}
+    return out
+
+
+# ── ⑤ 핵심 메시지 근거 검토 ─────────────────────────────
+def review_key_message(key_message, materials):
+    """materials: [{"id", "title", "summary"}] → {"support": [id], "counter": [id], "question": "..."}
+    AI는 맞다·틀리다를 말하지 않고, 어떤 자료가 뒷받침/반대하는지만 고른다."""
+    if FAKE:
+        ids = [m["id"] for m in materials]
+        return {"support": ids[:2], "counter": [], "question": "반대 근거가 없는데, 다르게 보는 쪽은 뭐라고 할까요?"}
+    if not materials:
+        return {"support": [], "counter": [], "question": "아직 정리된 자료가 없어요. 이 메시지를 뒷받침할 자료는 무엇일까요?"}
+    body = "\n".join(f"[{m['id']}] {m['title']} — {m['summary'].replace(chr(10), ' / ')}" for m in materials[:40])
+    data, _ = ask_json([f"""너는 대학생 발표 팀플의 '근거 검토' 도우미다. 아래는 팀이 직접 쓴 발표 핵심 메시지와 팀이 모은 자료다.
+핵심 메시지가 옳은지 판정하거나 고쳐 쓰지 마라. 자료 요약만 근거로 아래를 고른다.
+- support: 핵심 메시지를 직접 뒷받침하는 자료 id 목록
+- counter: 핵심 메시지와 반대되거나 한계를 보여 주는 자료 id 목록
+- question: 팀이 발표 전에 스스로 답해 볼 질문 1개 ('?'로 끝남, 정답 제시 금지)
+형식: {{"support": [], "counter": [], "question": "..."}}
+핵심 메시지: "{key_message}"
+자료:
+{body}"""])
+    valid = {m["id"] for m in materials}
+    return {"support": [i for i in data.get("support", []) if i in valid],
+            "counter": [i for i in data.get("counter", []) if i in valid and i not in data.get("support", [])],
+            "question": data.get("question", "")}
+
+
+# ── ⑤ 핵심 메시지 초안 ──────────────────────────────────
+def draft_key_message(topic, materials, notes):
+    """materials: [{"title","summary"}], notes: [str] → 초안 한 문장"""
+    if FAKE or not materials:
+        return f"{topic}은(는) 우리 사회에 기회와 과제를 함께 가져오므로, 근거를 바탕으로 균형 있게 살펴봐야 한다."
+    mats = "\n".join(f"- {m['title']}: {m['summary'].replace(chr(10), ' / ')}" for m in materials[:30])
+    nts = "\n".join(f"- {n}" for n in notes[:20]) or "- (없음)"
+    data, _ = ask_json([f"""너는 대학생 발표 팀플 도우미다. 발표 주제는 "{topic}"이다.
+팀이 모은 자료 요약과 팀원 의견을 보고, 발표의 핵심 메시지 '초안' 한 문장을 제안하라.
+- 자료에 있는 내용만 근거로 쓴다. 지어내지 마라.
+- 60자 안팎의 한국어 한 문장, '~다'로 끝낸다.
+- 팀이 고쳐서 확정할 초안이므로 단정적인 수치나 과장은 피한다.
+형식: {{"message": "..."}}
+자료:
+{mats}
+팀원 의견:
+{nts}"""])
+    return (data.get("message") or "").strip()

@@ -1,0 +1,780 @@
+/* Took 프론트 (HTML·CSS·JS만 사용) — 채연 Figma 'UI 최종' 화면 기준
+ * 화면 주소: #/ 홈 · #/new 새 프로젝트 · #/join/코드 입장 · #/demo 데모 방 · #/r/방id/(invite|plan|roles|materials|check|compose)
+ */
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const STEPS = ["조사 계획", "역할 분담", "자료 수집", "자료 점검", "발표 구성"];
+const STEP_PATH = ["plan", "roles", "materials", "check", "compose"];
+const ISSUE_BAD = ["조사 누락", "근거 부족", "관점 누락"];
+const HEADLINE = {
+  "조사 누락": "아직 조사된 자료가 부족해요.", "근거 부족": "추가로 확인할 근거가 부족해요.",
+  "관점 누락": "다른 관점의 자료가 필요해요.", "자료 주의": "최신 정보인지 확인이 필요해요.", "출처 확인": "출처를 확인할 자료가 있어요.",
+};
+
+// ── 이 브라우저에 저장: 내 이름, 내가 들어간 방 ──
+const store = {
+  get name() { return localStorage.getItem("took_name") || ""; },
+  set name(v) { localStorage.setItem("took_name", v); },
+  get members() { try { return JSON.parse(localStorage.getItem("took_members") || "{}"); } catch { return {}; } },
+  setMember(roomId, memberId) { const m = store.members; m[roomId] = memberId; localStorage.setItem("took_members", JSON.stringify(m)); },
+};
+
+let ROOM = null;   // 지금 보고 있는 방 id
+let DASH = null;   // 그 방 대시보드 데이터
+
+async function api(method, path, body, isForm = false) {
+  const headers = {};
+  const mid = ROOM && store.members[ROOM];
+  if (mid) headers["X-Member-Id"] = mid;
+  if (body && !isForm) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, { method, headers, body: body ? (isForm ? body : JSON.stringify(body)) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const msg = data?.detail?.message || data?.detail;
+    throw new Error(typeof msg === "string" ? msg : "잠시 후 다시 시도해 주세요");
+  }
+  return data;
+}
+
+function toast(msg) {
+  const t = document.createElement("div");
+  t.className = "toast"; t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 2600);
+}
+const fmtDate = (d) => { if (!d) return "-"; const x = new Date(d); return `${x.getMonth() + 1}월 ${x.getDate()}일`; };
+const fmtDot = (d) => (d ? d.replaceAll("-", ".") : "날짜 없음");
+const fmtSpace = (d) => (d ? d.split("-").join(". ") : "-");
+const dday = (n) => (n == null ? "" : n > 0 ? `D-${n}` : n === 0 ? "D-DAY" : `D+${-n}`);
+const initial = (name) => esc((name || "?").length >= 2 ? name.slice(-2, -1) : name || "?");
+const stateCls = (st) => ({ "양호": "ok", "확인 필요": "warn", "보완 필요": "bad" }[st] || "gray");
+const issueCls = (t) => (ISSUE_BAD.includes(t) ? "bad" : "warn");
+const inviteUrl = (code) => `${location.origin}${location.pathname}#/join/${code}`;
+const typeTag = (t) => `<span class="tag">${{ link: "URL", capture: "IMG", pdf: "PDF", memo: "TEXT" }[t] || esc(t)}</span>`;
+const go = (hash) => { location.hash = hash; };
+function relTime(iso) {
+  const d = new Date(iso), now = new Date();
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const t = d.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+  return day === 0 ? `오늘 ${t}` : day === 86400000 ? `어제 ${t}` : `${d.getMonth() + 1}월 ${d.getDate()}일 ${t}`;
+}
+
+// ── 모달·패널 ──
+function openLayer(html, { panel = false, onClose } = {}) {
+  const layer = $("#layer");
+  layer.innerHTML = panel
+    ? `<div class="dim" data-close></div><div class="panel">${html}</div>`
+    : `<div class="dim" data-close-out><div>${html}</div></div>`;
+  layer._onClose = onClose;
+  layer.onclick = (e) => {
+    if (e.target.matches("[data-close]") || e.target.matches("[data-close-out]") || e.target.closest("[data-x]")) closeLayer();
+  };
+}
+function closeLayer() {
+  const layer = $("#layer"), cb = layer._onClose;
+  layer.innerHTML = ""; layer._onClose = null;
+  if (cb) cb();
+  if (pendingRefresh) { pendingRefresh = false; route(true); }
+}
+function closeLayerQuiet() { const l = $("#layer"); l.innerHTML = ""; l._onClose = null; }
+const layerOpen = () => !!$("#layer").innerHTML;
+function progressModal(title, sub, foot = "AI 정리 중 · · ·") {
+  openLayer(`<div class="modal"><div class="badge">✦</div><h3>${esc(title)}</h3><p class="muted small">${esc(sub)}</p>
+    <div class="bar"><i></i></div><p class="tiny">${esc(foot)}</p></div>`);
+  $("#layer").onclick = null;
+}
+
+// ── 이름 (로그인 대신) ──
+function askName() {
+  return new Promise((resolve) => {
+    if (store.name) return resolve(store.name);
+    openLayer(`<div class="modal"><div class="badge">✎</div><h3>Took에서 쓸 이름</h3>
+      <p class="muted small">팀원에게 보일 이름이에요. 로그인 없이 이 브라우저에 저장돼요.</p>
+      <input class="input" id="nmIn" placeholder="예: 박서연" style="margin:20px 0 14px;text-align:center">
+      <button class="btn block" id="nmOk">시작하기</button></div>`);
+    $("#layer").onclick = null;
+    const ok = () => { const v = $("#nmIn").value.trim(); if (!v) return; store.name = v; closeLayerQuiet(); resolve(v); };
+    $("#nmOk").onclick = ok;
+    $("#nmIn").onkeydown = (e) => e.key === "Enter" && ok();
+    $("#nmIn").focus();
+  });
+}
+
+// ── 실시간 공유 (웹소켓) ──
+let ws = null, wsRoom = null, pendingRefresh = false, refreshTimer = null;
+function connectWs(roomId) {
+  if (wsRoom === roomId && ws && ws.readyState <= 1) return;
+  if (ws) ws.close();
+  wsRoom = roomId;
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/rooms/${roomId}`);
+  ws.onopen = () => { ws._ping = setInterval(() => ws.readyState === 1 && ws.send("ping"), 25000); };
+  ws.onclose = () => { clearInterval(ws?._ping); if (wsRoom === roomId) setTimeout(() => wsRoom === roomId && connectWs(roomId), 3000); };
+  ws.onmessage = () => {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      const typing = document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
+      if (layerOpen() || typing) pendingRefresh = true; else route(true);
+    }, 400);
+  };
+}
+
+// ── 사이드바 ──
+const ICON = {
+  home: '<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
+  bell: '<svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg>',
+  gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>',
+  help: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01"/></svg>',
+  dash: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m8 11 2 2 4-4M20 20l-4-4"/></svg>',
+  slide: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="m7 13 3-3 3 2 4-4M12 17v3M8 21h8"/></svg>',
+};
+function renderSidebar(active) {
+  const sb = $("#sidebar");
+  if (!ROOM || !DASH) {
+    const soon = (i, l) => `<a data-soon><span class="ico">${ICON[i]}</span>${l}</a>`;
+    sb.innerHTML = `<a class="logo" href="#/"><i></i>Took</a>
+      <nav class="nav"><a href="#/" class="${active === "home" ? "on" : ""}"><span class="ico">${ICON.home}</span>홈</a>
+      <a href="#/new" class="${active === "new" ? "on" : ""}"><span class="ico">${ICON.plus}</span>새 프로젝트</a></nav>
+      <div class="side-bottom"><nav class="nav">${soon("search", "검색")}${soon("bell", "알림함")}${soon("gear", "설정")}${soon("help", "도움말")}</nav>
+        <div class="me"><span class="avatar">${initial(store.name)}</span>${esc(store.name || "내 프로필")}</div></div>`;
+    $$("[data-soon]", sb).forEach((a) => (a.onclick = () => toast("다음 버전에서 제공할 기능이에요")));
+    return;
+  }
+  const r = DASH.room;
+  const nav = [["", "dash", "대시보드"], ["materials", "folder", "자료함"], ["check", "check", "빈 곳 점검"], ["compose", "slide", "발표 구성"]];
+  sb.innerHTML = `<a class="logo" href="#/"><i></i>Took</a>
+    <a class="nav-back" href="#/">← 홈으로 돌아가기</a>
+    <a class="proj-box" href="#/r/${ROOM}/invite"><b>${esc(r.title)}</b><span><span class="ico-s">${ICON.gear}</span>프로젝트 설정</span></a>
+    <nav class="nav">${nav.map(([p, i, l]) => `<a href="#/r/${ROOM}${p ? "/" + p : ""}" class="${active === p ? "on" : ""}"><span class="ico">${ICON[i]}</span>${l}</a>`).join("")}</nav>`;
+}
+
+// ── 라우터 ──
+async function route(soft = false) {
+  const hash = location.hash.replace(/^#/, "") || "/";
+  const parts = hash.split("?")[0].split("/").filter(Boolean);
+  const query = new URLSearchParams(hash.split("?")[1] || "");
+  const main = $("#main");
+  if (!soft) { closeLayerQuiet(); window.scrollTo(0, 0); }
+  try {
+    if (parts[0] === "r" && parts[1]) {
+      ROOM = parts[1];
+      if (!store.members[ROOM]) { ROOM = null; toast("이 프로젝트에 먼저 입장해 주세요"); return go("#/"); }
+      DASH = await api("GET", `/rooms/${ROOM}/dashboard`);
+      connectWs(ROOM);
+      const page = parts[2] || "";
+      renderSidebar(["plan", "roles", "invite"].includes(page) ? "" : page);
+      const view = { "": pageDashboard, invite: pageInvite, plan: pagePlan, roles: pageRoles, materials: pageMaterials,
+        check: parts[3] ? pageIssue : pageCheck, compose: pageCompose }[page];
+      if (!view) return go(`#/r/${ROOM}`);
+      await view(main, { id: parts[3], query, soft });
+    } else {
+      ROOM = null; DASH = null;
+      if (ws) { wsRoom = null; ws.close(); ws = null; }
+      renderSidebar(parts[0] === "new" ? "new" : "home");
+      if (parts[0] === "new") await pageNew(main);
+      else if (parts[0] === "join" && parts[1]) await pageJoin(main, parts[1]);
+      else if (parts[0] === "demo") await enterDemo();
+      else await pageHome(main);
+    }
+  } catch (e) {
+    if (String(e.message).includes("입장")) { store.setMember(ROOM, ""); toast(e.message); return go("#/"); }
+    main.innerHTML = `<div class="empty">${esc(e.message)}<br><br><a class="link" href="#/">홈으로</a></div>`;
+  }
+}
+window.addEventListener("hashchange", () => route());
+window.addEventListener("DOMContentLoaded", () => route());
+
+// ════════════════════════════════════════════════════════
+// 전체 홈
+// ════════════════════════════════════════════════════════
+async function pageHome(main) {
+  await askName();
+  renderSidebar("home");
+  const ids = Object.values(store.members).filter(Boolean);
+  const { rooms } = ids.length ? await api("POST", "/my-rooms", { memberIds: ids }) : { rooms: [] };
+  main.innerHTML = `
+    <div class="page-head" style="margin-top:40px">
+      <div><h1 class="title">안녕하세요, <em>${esc(store.name)}</em> 님!</h1>
+        <p class="sub">참여 중인 프로젝트를 확인하고 시작해 보세요.</p></div>
+      <a class="btn" href="#/new">＋ &nbsp;새 프로젝트 생성</a>
+    </div>
+    <div class="row between" style="margin-top:60px"><div><h2 class="section-title" style="margin:0">참여 프로젝트</h2>
+      <p class="section-sub" style="margin:6px 0 0">이어서 작업할 프로젝트를 선택하세요.</p></div>
+      <a class="link" id="allP" style="align-self:flex-end">모든 프로젝트 보기 →</a></div>
+    <div class="grid3" style="margin-top:20px">
+      ${rooms.length ? rooms.map(projCard).join("") : `<div class="empty" style="grid-column:1/-1">아직 참여한 프로젝트가 없어요. 새 프로젝트를 만들거나 팀원에게 받은 초대 링크를 열어 주세요.</div>`}
+    </div>`;
+  $$(".proj-card[data-room]").forEach((el) => (el.onclick = () => go(`#/r/${el.dataset.room}`)));
+  $("#allP").onclick = () => toast(`참여 중인 프로젝트 ${rooms.length}개를 모두 보여 주고 있어요`);
+}
+function projCard(r) {
+  return `<div class="proj-card" data-room="${r.roomId}">
+    <h3>${esc(r.title)}</h3><p class="small muted" style="margin-top:8px">${esc(r.courseName || "")}</p>
+    <div class="tags" style="margin:22px 0 18px"><span class="pill">${dday(r.dDay) || "마감 미정"}</span><span class="pill">${esc(r.stageLabel)}</span></div>
+    <div class="foot"><div class="small muted">${r.dueDate ? fmtDate(r.dueDate) + " 마감" : "마감 미정"}<br><span class="ico-s">👤</span> ${r.memberCount}</div><span>→</span></div></div>`;
+}
+async function enterDemo() {
+  const nm = await askName();
+  const mine = Object.values(store.members).filter(Boolean);
+  const { rooms } = mine.length ? await api("POST", "/my-rooms", { memberIds: mine }) : { rooms: [] };
+  const existing = rooms.find((r) => r.isDemo);
+  if (existing) return go(`#/r/${existing.roomId}`);
+  const r = await api("POST", "/demo/enter", { displayName: nm });
+  store.setMember(r.roomId, r.memberId);
+  go(`#/r/${r.roomId}`);
+}
+
+// ════════════════════════════════════════════════════════
+// 02 새 프로젝트 → 03 팀원 초대
+// ════════════════════════════════════════════════════════
+function steps(n) {
+  const st = (i, l) => `<span style="${n === i ? "color:var(--primary-dark);font-weight:700" : "color:var(--text-2)"}">0${i} ${l}</span>`;
+  return `<div class="row" style="gap:96px;margin:30px 0 22px;font-size:13px">${st(1, "프로젝트 정보")}${st(2, "팀원 초대")}</div>`;
+}
+async function pageNew(main) {
+  await askName();
+  renderSidebar("new");
+  main.innerHTML = `
+    <h1 class="title" style="margin-top:12px"><em>새 프로젝트</em> 생성하기</h1>
+    <p class="sub" style="margin-top:14px">프로젝트 정보를 입력하면 팀원을 초대할 수 있어요.</p>${steps(1)}
+    <form class="card" id="f" style="padding:26px 26px 40px">
+      <h3 style="font-size:17px;margin-bottom:28px">프로젝트 기본 정보</h3>
+      <div class="grid2" style="grid-template-columns:1.6fr 1fr;gap:20px">
+        <label class="field"><span>발표 주제 <i>*</i></span><input class="input soft" name="title" required placeholder="예: AI 기술 발전이 사회에 미치는 영향"></label>
+        <label class="field"><span>강의명 &nbsp;<i>*</i></span><input class="input soft" name="courseName" required placeholder="예: 현대사회와 기술"></label>
+      </div>
+      <label class="field"><span>마감일 <i>*</i></span><input class="input soft" name="dueDate" required placeholder="YYYY.MM.DD" onfocus="this.type='date'"></label>
+      <label class="field" style="margin-bottom:12px"><span>과제 안내문 <small>선택 · 입력하거나 파일을 첨부해 주세요.</small></span>
+        <textarea class="input soft" name="guideText" id="guide" placeholder="과제 요구사항, 조사 방향, 교수님 안내 등을 입력할 수 있어요."></textarea></label>
+      <label class="attach"><input type="file" id="gFile" accept=".pdf,.txt,.md" hidden>＋ &nbsp;과제 안내문 파일 첨부 <span class="tiny" id="gName"></span></label>
+      <p class="small" style="color:var(--primary-dark);margin-top:16px">입력한 과제 안내문은 AI의 조사 소주제·키워드 추천에 참고돼요.</p>
+    </form>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" form="f" type="submit" style="width:160px">프로젝트 생성 →</button></div>`;
+  $("#gFile").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    $("#gName").textContent = `· ${f.name} 읽는 중…`;
+    try {
+      const fd = new FormData(); fd.append("file", f);
+      const { text } = await api("POST", "/guide/extract", fd, true);
+      $("#guide").value = [$("#guide").value.trim(), text].filter(Boolean).join("\n\n");
+      $("#gName").textContent = `· ${f.name}`;
+    } catch (err) { $("#gName").textContent = ""; toast(err.message); }
+  };
+  $("#f").onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target));
+    const btn = $("button[type=submit]"); btn.disabled = true;
+    try {
+      const r = await api("POST", "/rooms", { ...fd, ownerName: store.name });
+      store.setMember(r.roomId, r.memberId);
+      go(`#/r/${r.roomId}/invite`);
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  };
+}
+async function pageInvite(main) {
+  const r = DASH.room, url = inviteUrl(r.inviteCode);
+  main.innerHTML = `
+    <h1 class="title" style="margin-top:12px"><em>새 프로젝트</em> 생성하기</h1>
+    <p class="sub" style="margin-top:14px">함께 조사할 팀원에게 초대 링크를 공유해 주세요.</p>${steps(2)}
+    <div class="card" style="padding:26px 22px 60px">
+      <h3 style="font-size:17px">초대 링크 공유</h3><p class="small muted" style="margin:6px 0 22px">링크를 받은 팀원은 해당 프로젝트에 참여할 수 있어요.</p>
+      <div class="row"><input class="input soft grow" readonly value="${esc(url)}" id="inv"><button class="btn soft" id="copy" style="width:226px;height:52px">링크 복사</button></div>
+      <div class="row" style="margin:40px 0 18px;gap:50px"><b style="font-size:15px">참여 중인 팀원</b><span class="small muted">현재 ${DASH.members.length}명</span></div>
+      ${DASH.members.map((m) => {
+        const owner = m.role === "방 만든 사람", me = m.id === DASH.me.id;
+        return `<div class="row member-row"><span class="avatar">${me ? "나" : initial(m.displayName)}</span>
+        <b class="grow small">${owner ? "프로젝트 생성자" : esc(m.displayName)}${me ? " (나)" : owner ? ` · ${esc(m.displayName)}` : ""}</b>
+        <span class="small muted" style="margin-right:50px">${owner ? "관리자" : "팀원"}</span></div>`;
+      }).join("")}
+      <div class="row small muted" style="padding:10px 10px"><span class="avatar">＋</span>팀원이 참여하면 이곳에 표시돼요</div>
+    </div>
+    <p class="tiny" style="margin:22px 2px">팀원은 프로젝트 생성 이후에도 초대 링크를 통해 참여할 수 있어요.</p>
+    <div class="row" style="justify-content:flex-end;gap:12px;margin-top:30px"><a class="btn ghost" href="#/" style="width:138px">← 이전 단계</a>
+      <a class="btn" href="#/r/${ROOM}" style="width:138px">프로젝트 홈으로 →</a></div>`;
+  $("#copy").onclick = () => copyText(url);
+}
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); toast("링크를 복사했어요"); }
+  catch { const i = $("#inv"); if (i) { i.select(); document.execCommand("copy"); toast("링크를 복사했어요"); } }
+}
+async function pageJoin(main, code) {
+  const info = await api("GET", `/join/${code}`);
+  if (store.members[info.roomId]) return go(`#/r/${info.roomId}`);
+  main.innerHTML = `
+    <div style="max-width:520px;margin:60px auto">
+      <h1 class="title"><em>${esc(info.title)}</em></h1>
+      <p class="sub">${esc(info.courseName || "")}${info.dueDate ? ` · 마감 ${fmtDate(info.dueDate)} · ${dday(info.dDay)}` : ""}</p>
+      <div class="card" style="margin-top:24px;padding:26px">
+        <h3 style="font-size:17px">프로젝트에 참여하기</h3>
+        <p class="small muted" style="margin:6px 0 18px">함께하는 팀원 · ${info.members.map((m) => esc(m.displayName)).join(", ")}</p>
+        <label class="field"><span>이름</span><input class="input soft" id="jn" value="${esc(store.name)}" placeholder="팀원에게 보일 이름"></label>
+        <button class="btn block" id="jb">참여하기 →</button>
+      </div></div>`;
+  $("#jb").onclick = async () => {
+    const nm = $("#jn").value.trim(); if (!nm) return toast("이름을 적어 주세요");
+    store.name = nm;
+    const r = await api("POST", `/join/${code}`, { displayName: nm });
+    store.setMember(r.roomId, r.memberId);
+    go(`#/r/${r.roomId}`);
+  };
+}
+
+// ════════════════════════════════════════════════════════
+// 04·07 프로젝트 홈 (대시보드)
+// ════════════════════════════════════════════════════════
+function roomHead() {
+  const r = DASH.room;
+  return `<div class="page-head"><div><h1 class="title">${esc(r.title)}</h1>
+    <p class="sub">${esc(r.courseName || "")} · 팀원 ${DASH.members.length}명 · 마감 ${fmtDate(r.dueDate)}</p></div>
+    <span class="pill big">${dday(r.dDay) || "마감 미정"}</span></div>`;
+}
+function stepper(stage) {
+  return `<div class="stepper">${STEPS.map((s, i) => {
+    const n = i + 1, cls = n < stage ? "done" : n === stage ? "now" : "";
+    return `<a class="step ${cls}" href="#/r/${ROOM}/${STEP_PATH[i]}"><span class="lbl">${s}</span><span class="dot">${n < stage ? "✓" : n}</span></a>`;
+  }).join("")}</div>`;
+}
+async function pageDashboard(main) {
+  const d = DASH, st = d.stage;
+  const task = d.myTasks[0];
+  main.innerHTML = `${roomHead()}
+    <div class="card"><h3 style="font-size:15px">프로젝트 진행 현황</h3>${stepper(st)}</div>
+    ${st === 1 ? `<div class="card row between" style="margin-top:20px"><div><h3 style="font-size:16px">먼저 조사 계획을 설정해 주세요</h3>
+        <p class="small muted" style="margin-top:8px">과제 안내문을 바탕으로 AI가 소주제와 검색 키워드를 제안해요. 직접 작성할 수도 있어요.</p></div>
+        <a class="btn" href="#/r/${ROOM}/plan" style="width:184px">조사 계획 시작 →</a></div>`
+    : `<div class="drop" id="drop" style="margin-top:14px" tabindex="0"><div class="arrow">⤒</div>
+        <h3 style="font-size:16px;margin-top:22px">링크를 붙여넣거나 파일을 끌어다 놓으세요</h3>
+        <p class="small muted" style="margin-top:14px">URL · PDF · 이미지 · 텍스트</p></div>
+      <div class="grid2" style="margin-top:22px">
+        <div class="card"><h3 style="font-size:15px;margin-bottom:16px">내 담당 조사 · 미완료 작업</h3>
+          ${task ? `<b class="small" style="font-size:14px">${esc(task.title)}</b>
+            <p class="tiny" style="margin:8px 0 14px;color:var(--text-2)">담당 ${esc(task.assignees.join(" · "))} &nbsp;&nbsp; 등록 자료 ${task.materialCount}건 · ${esc(task.status)}</p>`
+            : `<p class="small muted" style="margin-bottom:14px">아직 맡은 소주제가 없어요.</p>`}
+          <a class="link" href="#/r/${ROOM}/roles">담당 항목 보기 →</a></div>
+        <div class="card"><h3 style="font-size:15px;margin-bottom:28px">자료함 바로가기</h3>
+          <p class="small muted" style="margin-bottom:14px">등록한 자료를 소주제별로 확인하고 정리하세요.</p>
+          <a class="link" href="#/r/${ROOM}/materials">자료함 보기 →</a></div></div>`}`;
+  bindDrop();
+}
+
+// ── 자료 등록 (드롭존 · 08 정리 중 · 09 완료 · 10 실패) ──
+function bindDrop() {
+  const z = $("#drop");
+  document.onpaste = null;
+  if (!z) return;
+  z.onclick = () => openAddMaterial();
+  z.ondragover = (e) => { e.preventDefault(); z.classList.add("over"); };
+  z.ondragleave = () => z.classList.remove("over");
+  z.ondrop = (e) => {
+    e.preventDefault(); z.classList.remove("over");
+    const files = [...e.dataTransfer.files];
+    if (files.length) return submitMaterial({ inputType: guessType(files), files });
+    const t = (e.dataTransfer.getData("text") || "").trim();
+    if (t) submitMaterial(t.startsWith("http") ? { inputType: "link", url: t } : { inputType: "memo", memoText: t });
+  };
+  document.onpaste = (e) => {
+    if (!$("#drop") || layerOpen() || ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) return submitMaterial({ inputType: guessType(files), files });
+    const t = (e.clipboardData?.getData("text") || "").trim();
+    if (t) submitMaterial(t.startsWith("http") ? { inputType: "link", url: t } : { inputType: "memo", memoText: t });
+  };
+}
+const guessType = (files) => (files.some((f) => f.name.toLowerCase().endsWith(".pdf")) ? "pdf" : "capture");
+function openAddMaterial(retryOf = null) {
+  openLayer(`<div class="modal"><div class="badge">⤒</div><h3>${retryOf ? "캡처로 다시 올리기" : "자료 등록"}</h3>
+    <p class="muted small">${retryOf ? "링크로 읽지 못한 자료는 화면 캡처나 PDF로 올려 주세요." : "링크를 붙여넣거나 파일을 골라 주세요."}</p>
+    ${retryOf ? "" : `<textarea class="input soft" id="amText" placeholder="https:// 링크 또는 텍스트" style="margin-top:20px;min-height:84px"></textarea>`}
+    <label class="attach" style="margin-top:12px"><input type="file" id="amFile" multiple accept="image/*,.pdf" hidden>＋ &nbsp;PDF · 이미지 파일 첨부 <span class="tiny" id="amName"></span></label>
+    <div class="row" style="margin-top:20px"><button class="btn grow" id="amGo">등록하기</button><button class="btn ghost" data-x>닫기</button></div></div>`);
+  $("#amFile").onchange = (e) => ($("#amName").textContent = [...e.target.files].map((f) => f.name).join(", "));
+  $("#amGo").onclick = () => {
+    const files = [...$("#amFile").files];
+    if (files.length) return submitMaterial({ inputType: guessType(files), files, retryOf });
+    const t = ($("#amText")?.value || "").trim(); if (!t) return toast("링크나 파일을 넣어 주세요");
+    submitMaterial(t.startsWith("http") ? { inputType: "link", url: t } : { inputType: "memo", memoText: t });
+  };
+}
+function failModal(again) {
+  openLayer(`<div class="modal"><div class="badge" style="color:var(--bad);background:var(--bad-soft)">!</div><h3>자료 등록에 실패했어요</h3>
+    <p class="muted small">링크 또는 파일을 불러오지 못했어요. 다시 시도해 주세요.</p>
+    <div class="pill gray" style="margin:28px 0;width:100%;justify-content:center;height:34px">접근 제한 링크 · 지원되지 않는 파일 · 일시적 오류</div>
+    <div class="row" style="justify-content:center"><button class="btn" id="again" style="width:174px">다시 시도</button><button class="btn ghost" data-x style="width:82px">닫기</button></div></div>`);
+  $("#again").onclick = again;
+}
+async function submitMaterial({ inputType, url, memoText, files = [], retryOf }) {
+  const fd = new FormData();
+  fd.append("inputType", inputType);
+  if (url) fd.append("url", url);
+  if (memoText) fd.append("memoText", memoText);
+  if (retryOf) fd.append("retryOf", retryOf);
+  files.forEach((f) => fd.append("files", f));
+  progressModal("자료를 정리하고 있어요", "등록한 링크와 파일을 분석해 소주제별로 분류하고 있어요.");
+  try {
+    const r = await api("POST", `/rooms/${ROOM}/materials`, fd, true);
+    if (r.status === "읽기실패") return failModal(() => openAddMaterial(r.materialId));   // 링크를 못 읽음 → 캡처로 다시
+    if (r.status === "처리중") { closeLayer(); return toast(r.message); }
+    const kind = { link: "링크", capture: "이미지", pdf: "PDF", memo: "텍스트" }[inputType];
+    openLayer(`<div class="modal"><div class="badge">✓</div><h3>자료 정리가 완료되었어요</h3>
+      <p class="muted small">등록한 자료를 분석해 소주제에 추가했어요.</p>
+      <div class="kv"><div><span>분류된 소주제</span><b>${esc(r.subtopic?.title || "미분류")}</b></div><div><span>등록한 자료</span><b>${kind} ${files.length || 1}건</b></div></div>
+      <button class="btn block" id="toBox">자료함에서 확인하기</button><button class="btn ghost block" style="margin-top:12px" data-x>닫기</button></div>`,
+      { onClose: () => route(true) });
+    $("#toBox").onclick = () => { closeLayerQuiet(); go(`#/r/${ROOM}/materials?m=${r.materialId}`); };
+  } catch (e) {
+    failModal(() => submitMaterial({ inputType, url, memoText, files, retryOf }));
+  }
+}
+
+// ════════════════════════════════════════════════════════
+// 05 조사 계획
+// ════════════════════════════════════════════════════════
+let planDraft = null;
+async function pagePlan(main, { soft }) {
+  const r = DASH.room;
+  if (!soft || !planDraft || planDraft.room !== ROOM) {
+    planDraft = { room: ROOM, items: DASH.subtopics.map((s) => ({ id: s.id, title: s.title, keywords: s.keywords, aiSuggested: s.aiSuggested })) };
+  }
+  const items = planDraft.items, aiN = items.filter((x) => x.aiSuggested).length, has = items.length > 0;
+  main.innerHTML = `
+    <p class="eyebrow">${esc(r.title)}</p><h1 class="title"><em>조사 계획</em> 설정</h1>
+    <p class="sub">강의: ${esc(r.courseName || "-")} &nbsp;· &nbsp;발표 마감: ${fmtDate(r.dueDate)}</p>
+    ${has ? "" : `<div class="card row between" style="margin-top:26px;border:1px solid var(--border)"><div><h3 style="font-size:15px">AI 조사 소주제 추천</h3>
+        <p class="small muted" style="margin-top:6px">프로젝트의 발표 주제와 과제 안내문을 참고해 AI가 조사 소주제와 검색 키워드를 추천해요.</p></div>
+        <button class="btn" id="sug" style="width:210px">AI 추천받기 ✦</button></div>`}
+    <div class="row between" style="margin-top:30px;align-items:flex-end"><div><h2 class="section-title" style="margin:0">${has ? "조사 소주제 및 추천 검색 키워드" : "조사 소주제"}</h2>
+      <p class="section-sub" style="margin:8px 0 0">${has ? "AI 추천은 수정할 수 있으며, 처음부터 직접 작성해도 돼요." : "AI 추천을 받거나 소주제를 직접 추가해 보세요."}</p></div>
+      ${aiN ? `<span class="small" style="color:var(--primary-dark);font-weight:700">✦ AI 추천 소주제 ${aiN}개가 생성되었어요</span>` : ""}</div>
+    <div id="list" style="margin-top:20px">${has ? items.map(planItem).join("") :
+      `<div class="empty soft-empty">아직 조사 소주제가 없어요. &nbsp;AI 추천받기를 누르면 추천 목록이 나타나요.</div>`}</div>
+    <button class="btn ghost block" id="add" style="margin-top:12px">＋ &nbsp;${has ? "소주제 추가" : "소주제 직접 추가하기"}</button>
+    <div class="row" style="justify-content:flex-end;margin-top:36px"><button class="btn" id="next" style="width:190px">역할 분담 →</button></div>`;
+  if ($("#sug")) $("#sug").onclick = async () => {
+    progressModal("소주제를 추천하고 있어요", "발표 주제와 과제 안내문을 참고하고 있어요.");
+    try {
+      const res = await api("POST", `/rooms/${ROOM}/plan/suggest`, {});
+      planDraft = { room: ROOM, items: res.subtopics.map((s) => ({ id: s.id, title: s.title, keywords: s.keywords, aiSuggested: s.aiSuggested })) };
+      closeLayerQuiet(); pagePlan(main, { soft: true });
+    } catch (e) { closeLayerQuiet(); toast(e.message); }
+  };
+  $("#add").onclick = () => { items.push({ title: "", keywords: [], editing: true }); pagePlan(main, { soft: true }); $("#list [data-i]:last-child [data-t]")?.focus(); };
+  $("#next").onclick = async () => {
+    if (!items.filter((x) => x.title.trim()).length) return toast("소주제를 하나 이상 정해 주세요");
+    await saveDraft(true); go(`#/r/${ROOM}/roles`);
+  };
+  $$("#list [data-i]").forEach((row) => {
+    const i = +row.dataset.i;
+    $("[data-edit]", row).onclick = () => { items[i].editing = !items[i].editing; pagePlan(main, { soft: true }); };
+    $("[data-del]", row).onclick = () => { items.splice(i, 1); pagePlan(main, { soft: true }); };
+    const t = $("[data-t]", row), k = $("[data-k]", row);
+    if (t) t.oninput = (e) => (items[i].title = e.target.value);
+    if (k) k.oninput = (e) => (items[i].keywords = e.target.value.split(",").map((x) => x.trim()).filter(Boolean));
+  });
+}
+function planItem(x, i) {
+  return `<div class="card plan-item" data-i="${i}"><div class="row" style="align-items:flex-start">
+    <span class="num">${String(i + 1).padStart(2, "0")}</span>
+    <div class="grow">${x.editing ? `<input class="input soft" data-t value="${esc(x.title)}" placeholder="소주제 이름" style="margin-bottom:8px">
+        <input class="input soft" data-k value="${esc(x.keywords.join(", "))}" placeholder="추천 검색 키워드 (쉼표로 구분)">`
+      : `<b style="font-size:15px">${esc(x.title)}</b>
+        <p class="tiny" style="margin-top:12px;color:var(--text-2)">추천 검색 키워드 &nbsp;${esc(x.keywords.join(", ") || "-")}</p>`}</div>
+    <button class="link" data-edit style="width:60px">${x.editing ? "완료" : "수정"}</button><button class="tiny" data-del style="width:60px">삭제</button></div></div>`;
+}
+async function saveDraft(confirm) {
+  const items = planDraft.items.filter((x) => x.title.trim()).map((x) => ({ id: x.id || null, title: x.title.trim(), keywords: x.keywords }));
+  const res = await api("PUT", `/rooms/${ROOM}/subtopics`, { items, confirm });
+  planDraft.items = res.subtopics.map((s) => ({ id: s.id, title: s.title, keywords: s.keywords, aiSuggested: s.aiSuggested }));
+}
+
+// ════════════════════════════════════════════════════════
+// 06 역할 분담
+// ════════════════════════════════════════════════════════
+async function pageRoles(main) {
+  const r = DASH.room, subs = DASH.subtopics;
+  const done = subs.filter((s) => s.assignees.length).length;
+  const options = (s) => DASH.members.filter((m) => !s.assignees.some((a) => a.id === m.id))
+    .map((m) => `<option value="${m.id}">${esc(m.displayName)}${m.id === DASH.me.id ? " (나)" : ""}</option>`).join("");
+  main.innerHTML = `
+    <p class="eyebrow">${esc(r.title)}</p><h1 class="title"><em>역할 분담</em></h1>
+    <p class="sub">강의: ${esc(r.courseName || "-")} &nbsp;· &nbsp;발표 마감: ${fmtDate(r.dueDate)}</p>
+    <h2 class="section-title" style="margin-top:44px">팀원별 조사 담당을 정해 주세요</h2>
+    <p class="section-sub" style="margin-bottom:40px">한 소주제를 여러 명이 함께 맡을 수 있고, 담당자를 나중에 변경할 수도 있어요.</p>
+    ${subs.length ? subs.map((s, i) => `<div class="card row role-row">
+      <span class="num">${String(i + 1).padStart(2, "0")}</span><b class="grow" style="font-size:14px">${esc(s.title)}</b>
+      <div class="assign-box">${s.assignees.length ? `${s.assignees.map((a) => `<span class="chip">${esc(a.displayName)}<button data-rm="${s.id}" data-mem="${a.id}" title="빼기">×</button></span>`).join("")}
+          <label class="plus-sel">+<select data-add="${s.id}"><option value=""></option>${options(s)}</select></label>`
+        : `<select class="sel-empty" data-add="${s.id}"><option value="">담당자 선택 ▾</option>${options(s)}</select>`}</div>
+      <span class="pill ${s.assignees.length ? "" : "gray"}" style="width:72px;justify-content:center;height:30px">${s.assignees.length ? "지정 완료" : "미배정"}</span></div>`).join("")
+      : `<div class="empty">소주제가 없어요. <a class="link" href="#/r/${ROOM}/plan">조사 계획</a>에서 먼저 정해 주세요.</div>`}
+    <div class="card row between" style="background:var(--field);margin-top:28px;height:72px">
+      <b class="small">담당이 정해진 소주제 ${done}개 &nbsp;· &nbsp;미배정 ${subs.length - done}개</b>
+      <span class="small muted" style="margin-right:170px">미배정 소주제는 나중에 지정할 수 있어요.</span></div>
+    <div class="row" style="justify-content:flex-end;gap:12px;margin-top:28px"><a class="btn ghost" href="#/r/${ROOM}/plan" style="width:138px">← &nbsp;이전 단계</a>
+      <a class="btn" href="#/r/${ROOM}" style="width:180px">저장하고 프로젝트 홈으로 →</a></div>`;
+  $$("[data-add]").forEach((sel) => (sel.onchange = async () => {
+    if (!sel.value) return;
+    await api("POST", `/subtopics/${sel.dataset.add}/assignees`, { memberId: sel.value }); route(true);
+  }));
+  $$("[data-rm]").forEach((b) => (b.onclick = async () => {
+    await api("DELETE", `/subtopics/${b.dataset.rm}/assignees?memberId=${b.dataset.mem}`); route(true);
+  }));
+}
+
+// ════════════════════════════════════════════════════════
+// 11 자료함 · 12 자료 상세
+// ════════════════════════════════════════════════════════
+let boxSearch = "";
+async function pageMaterials(main, { query }) {
+  const { materials } = await api("GET", `/rooms/${ROOM}/materials`);
+  const cols = DASH.subtopics.map((s) => ({ title: s.title, items: materials.filter((m) => m.subtopic?.id === s.id) }));
+  const loose = materials.filter((m) => !m.subtopic);
+  if (loose.length) cols.push({ title: "미분류", items: loose });
+  const q = boxSearch.toLowerCase();
+  const match = (m) => !q || [m.title, m.publisher, m.sourceType, m.addedBy].join(" ").toLowerCase().includes(q);
+  main.innerHTML = `
+    <h1 class="title"><em>자료함</em></h1><p class="sub">등록한 자료를 소주제별로 확인하고 정리해요.</p>
+    <div class="row" style="margin:26px 0 22px"><input class="input soft" id="q" placeholder="⌕  자료 제목·내용·출처 검색" value="${esc(boxSearch)}" style="width:490px">
+      <span class="grow"></span><button class="btn" id="addM" style="width:216px">＋ &nbsp;자료 등록</button></div>
+    <div class="board">${cols.map((c) => `<div class="col">
+      <div class="col-head"><b>${esc(c.title)}</b><span class="pill sm">${c.items.length}건</span></div>
+      ${c.items.filter(match).map((m) => `<div class="mcard" data-m="${m.id}">
+        <h4><span>${esc(m.title)}</span>${m.status === "읽기실패" ? '<span class="tag" style="background:var(--bad-soft);color:var(--bad)">실패</span>' : typeTag(m.inputType)}</h4>
+        <div class="meta"><div>${esc(m.publisher || "출처 미상")} · ${fmtDot(m.publishedAt)}</div>
+          <div class="row between" style="margin-top:4px"><span>등록 ${esc(m.addedBy)}</span><span class="link tiny-link">상세 보기 ›</span></div></div></div>`).join("")}
+    </div>`).join("")}</div>
+    <p class="tiny" style="margin-top:20px">자료 상세에서 AI 요약·소주제 분류를 확인하고 팀원의 생각을 남길 수 있어요.</p>`;
+  $("#q").oninput = (e) => { boxSearch = e.target.value; const pos = e.target.selectionStart; pageMaterials(main, { query: new URLSearchParams() }).then(() => { const i = $("#q"); i.focus(); i.setSelectionRange(pos, pos); }); };
+  $("#addM").onclick = () => openAddMaterial();
+  $$(".mcard").forEach((el) => (el.onclick = () => {
+    const m = materials.find((x) => x.id === el.dataset.m);
+    if (m.status === "읽기실패") return openAddMaterial(m.id);
+    openMaterial(m.id);
+  }));
+  const open = query.get("m");
+  if (open) { history.replaceState(null, "", `#/r/${ROOM}/materials`); openMaterial(open); }
+}
+async function openMaterial(id, editing = false) {
+  const m = await api("GET", `/materials/${id}`);
+  const mine = m.notes.find((n) => n.isMine);
+  const shown = m.notes.filter((n) => n.note);
+  openLayer(`<div class="panel-head"><div class="row" style="gap:8px">${typeTag(m.inputType)}
+      <label class="ai-sel">AI 분류 · <select id="mvSub"><option value="">미분류</option>${DASH.subtopics.map((s) => `<option value="${s.id}" ${m.subtopic?.id === s.id ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></label></div>
+      <button class="close" data-x>✕</button></div>
+    <div class="panel-body">
+      <h2 style="font-size:22px;font-weight:800;line-height:1.35">${esc(m.title)}</h2>
+      <div class="grid3" style="margin:40px 0 20px;gap:10px"><div><p class="tiny">출처</p><p class="small" style="margin-top:8px">${esc(m.publisher || "출처 미상")}</p></div>
+        <div><p class="tiny">발행일</p><p class="small" style="margin-top:8px">${fmtSpace(m.publishedAt)}</p></div>
+        <div><p class="tiny">등록자</p><div class="row" style="gap:8px;margin-top:2px"><span class="avatar">${initial(m.addedBy)}</span><span class="small">${esc(m.addedBy)}</span></div></div></div>
+      ${m.url ? `<a class="btn ghost" href="${esc(m.url)}" target="_blank" rel="noopener" style="width:150px">↗ &nbsp;원문 보기</a>` : ""}
+      <hr style="border:0;border-top:1px solid var(--border);margin:22px 0">
+      <div class="summary-box"><div class="row between"><h4>✦ AI 요약</h4><span class="tiny">AI 정리</span></div>
+        <p class="small" style="line-height:1.7">${esc(m.summary.join(" "))}</p>
+        <p class="tiny" style="border-top:1px solid #F6DDD4;margin-top:40px;padding-top:12px">↗ AI가 정리한 내용이에요. 중요한 근거는 원문에서 확인해 주세요.</p></div>
+      <div class="row" style="margin:40px 0 6px"><h3 style="font-size:18px">팀원 의견</h3><span class="count">${shown.length}</span></div>
+      <p class="tiny" style="color:var(--text-2)">자료를 확인하고 발표에 활용할 의견을 남겨보세요.</p>
+      <div class="note" style="margin-top:18px"><b class="small">이 자료에 대한 내 의견</b>
+        <textarea class="input" id="myNote" maxlength="300" style="margin-top:14px;background:#FFFDFC;border-color:var(--border)" placeholder="이 자료에서 중요하다고 생각한 점이나 발표에 활용할 내용을 남겨보세요.">${editing && mine ? esc(mine.note) : ""}</textarea>
+        <div class="row between" style="margin-top:10px"><span class="tiny" id="cnt">${editing && mine ? mine.note.length : 0}/300</span><button class="btn sm" id="saveNote" style="height:36px">의견 남기기</button></div></div>
+      ${shown.map((n) => `<div class="note"><div class="row"><span class="avatar">${initial(n.displayName)}</span><b class="small">${esc(n.displayName)}</b>
+        <span class="tiny">${relTime(n.updatedAt)}</span><span class="grow"></span>
+        ${n.isMine ? `<button class="icon-btn" data-edit title="수정">✎</button><button class="icon-btn" data-del title="삭제">⌫</button>` : ""}</div>
+        <p class="small" style="margin:12px 0 0 38px">${esc(n.note)}</p></div>`).join("")}
+    </div>`, { panel: true, onClose: () => route(true) });
+  $("#myNote").oninput = (e) => ($("#cnt").textContent = `${e.target.value.length}/300`);
+  $("#saveNote").onclick = async () => {
+    const v = $("#myNote").value.trim(); if (!v) return toast("의견을 적어 주세요");
+    await api("PUT", `/materials/${id}/note`, { note: v }); toast("의견을 남겼어요"); openMaterial(id);
+  };
+  if ($("[data-edit]")) $("[data-edit]").onclick = () => openMaterial(id, true);
+  if ($("[data-del]")) $("[data-del]").onclick = async () => { await api("PUT", `/materials/${id}/note`, { note: "" }); openMaterial(id); };
+  $("#mvSub").onchange = async (e) => {
+    await api("PATCH", `/materials/${id}`, e.target.value ? { subtopicId: e.target.value } : { unsort: true });
+    toast("소주제를 변경했어요");
+  };
+}
+
+// ════════════════════════════════════════════════════════
+// 13 자료 점검 · 13-2 도움말 · 13-3 보완 내용 상세
+// ════════════════════════════════════════════════════════
+async function runCheck() {
+  progressModal("자료를 점검하고 있어요", "소주제별 자료를 살펴보고 확인이 필요한 부분을 찾고 있어요.", "AI 점검 중 · · ·");
+  try { await api("POST", `/rooms/${ROOM}/check`, {}); closeLayerQuiet(); route(true); }
+  catch (e) { closeLayerQuiet(); toast(e.message); }
+}
+async function pageCheck(main) {
+  const c = await api("GET", `/rooms/${ROOM}/check`);
+  const head = `<div class="page-head"><div><h1 class="title"><em>자료 점검</em></h1><p class="sub">조사 자료에서 확인하거나 보완할 부분을 살펴보세요.</p></div>
+    <button class="btn ghost" id="run" style="width:216px;height:48px;color:var(--primary-dark)">↻ &nbsp;다시 점검하기</button></div>`;
+  if (!c.checkedAt) {
+    main.innerHTML = head + `<div class="empty" style="padding:48px">아직 점검하지 않았어요. 자료가 모이면 점검을 시작해 보세요.<br><br>
+      <button class="btn" id="run2">점검 시작하기</button></div>`;
+    $("#run").onclick = runCheck; $("#run2").onclick = runCheck; return;
+  }
+  const all = c.subtopics.flatMap((s) => s.issues.map((i) => ({ ...i, st: s.title })))
+    .sort((a, b) => ISSUE_BAD.includes(b.issueType) - ISSUE_BAD.includes(a.issueType));
+  main.innerHTML = head + `
+    <div style="position:relative"><h2 class="section-title" style="margin-top:0">소주제별 조사 상태 <button class="help-btn" id="help">?</button></h2>
+      <p class="section-sub">AI 점검은 정확성을 확정하지 않으며, 확인이 필요한 부분을 안내해요.</p>
+      <div class="popover hidden" id="pop" style="top:-6px;left:180px"><button class="pop-x" id="popX">×</button>
+        <div><span class="pop-ico ok">✓</span><div><b class="small" style="color:var(--ok)">양호</b><p class="tiny" style="color:var(--text-2)">현재 점검에서 특별한 보완 항목이 발견되지 않음</p></div></div>
+        <div><span class="pop-ico warn">!</span><div><b class="small" style="color:var(--warn)">확인 필요</b><p class="tiny" style="color:var(--text-2)">오래된 자료, 불명확한 출처 등 직접 확인할 내용이 있음</p></div></div>
+        <div><span class="pop-ico bad">△</span><div><b class="small" style="color:var(--bad)">보완 필요</b><p class="tiny" style="color:var(--text-2)">자료 부족, 근거 부족, 관점 누락 등 조사를 추가해야 함</p></div></div></div></div>
+    <div class="grid3">${c.subtopics.map((s, i) => `<div class="status-card"><div class="row between"><span class="num">${String(i + 1).padStart(2, "0")}</span><span class="pill ${stateCls(s.state)}" style="width:76px;justify-content:center">${esc(s.state)}</span></div>
+      <b style="display:block;margin-top:14px">${esc(s.title)}</b><p class="small muted" style="margin:14px 0">자료 ${s.materialCount}건</p><p class="small muted">${esc(s.comment)}</p></div>`).join("")}</div>
+    <h2 class="section-title" style="margin-top:36px">확인이 필요한 항목</h2>
+    <p class="section-sub">AI가 제안한 부족한 부분을 확인하고, 팀원이 추가 조사 여부를 판단해요.</p>
+    ${all.length ? all.map((i) => `<div class="issue-row" data-iss="${i.id}"><span class="pill ${issueCls(i.issueType)}">${esc(i.issueType)}</span>
+      <div class="grow"><b class="small" style="font-size:13.5px">${esc(i.st)}</b><p class="tiny" style="color:var(--text-2);margin-top:2px">${esc(i.reason)}</p></div>
+      <span class="link">보완 내용 보기 →</span></div>`).join("") : `<div class="empty">지금은 확인이 필요한 항목이 없어요.</div>`}`;
+  $("#run").onclick = runCheck;
+  $("#help").onclick = () => $("#pop").classList.toggle("hidden");
+  $("#popX").onclick = () => $("#pop").classList.add("hidden");
+  $$("[data-iss]").forEach((el) => (el.onclick = () => go(`#/r/${ROOM}/check/${el.dataset.iss}`)));
+}
+async function pageIssue(main, { id }) {
+  const i = await api("GET", `/check-issues/${id}`);
+  const bad = issueCls(i.issueType) === "bad";
+  main.innerHTML = `
+    <a class="btn ghost sm" href="#/r/${ROOM}/check" style="height:36px">← 자료 점검으로</a>
+    <h1 class="title" style="margin-top:28px"><em>보완 내용 상세</em></h1>
+    <p class="sub" style="margin-top:14px">${esc(i.subtopic?.title)} &nbsp;· &nbsp;${esc(i.issueType)}</p>
+    <div class="card" style="margin-top:30px;padding:24px 26px">
+      <div class="row between"><span class="pill ${bad ? "bad" : "warn"}" style="border:1px solid ${bad ? "#F3B7AE" : "#F1D98D"}">${esc(i.issueType)}</span><span class="tiny" style="color:var(--text-2)">자료 검토 결과 · 수집 자료 ${i.materialCount}건</span></div>
+      <h2 style="font-size:20px;font-weight:800;color:${bad ? "var(--bad)" : "var(--warn)"};margin:22px 0 16px">${HEADLINE[i.issueType] || ""}</h2>
+      <p class="small" style="color:var(--text-2);line-height:1.7;max-width:420px">${esc(i.reason)}</p>
+      ${i.materials.length ? `<div style="border-top:1px solid var(--border);margin-top:24px;padding-top:16px"><p class="tiny" style="color:var(--text);font-weight:600">확인할 자료</p>
+        ${i.materials.map((m) => `<div class="row between" style="margin-top:12px"><b class="small">${esc(m.title)} &nbsp;· &nbsp;${esc(m.publisher || m.sourceType || "출처 미상")}</b>
+          ${m.url ? `<a class="link" href="${esc(m.url)}" target="_blank" rel="noopener">원문 확인 ↗</a>` : `<a class="link" href="#/r/${ROOM}/materials?m=${m.id}">원문 확인 ↗</a>`}</div>`).join("")}</div>` : ""}
+    </div>
+    <p class="tiny" style="margin:14px 2px;color:var(--text-2)">자료를 검토하며 발견한 보완 포인트예요. 추가 조사 여부는 팀에서 결정해 주세요.</p>
+    <h2 class="section-title" style="margin-top:34px">함께 확인해 볼 질문</h2>
+    <div class="question" style="margin-top:16px">${esc(i.question)}</div>
+    <h2 class="section-title" style="margin-top:40px">추가로 찾아보면 좋은 근거</h2>
+    <p class="section-sub">현재 자료에서 확인되지 않은 부분을 보완할 수 있는 조사 방향이에요.</p>
+    ${i.leads.map((l, n) => `<div class="card row" style="padding:20px 22px;margin-top:16px"><b style="color:var(--primary);width:36px">${String(n + 1).padStart(2, "0")}</b>
+      <div><b class="small" style="font-size:13.5px">${esc(l.title)}</b><p class="tiny" style="margin-top:8px;color:var(--text-2)">${esc(l.hint)}</p></div></div>`).join("")}
+    <div class="row" style="justify-content:flex-end;margin-top:34px"><button class="btn" id="addMat" style="width:222px">부족한 근거 자료 추가하기 →</button></div>
+    <p class="tiny" style="margin-top:20px;color:var(--text-2)">AI의 점검은 참고용입니다. 자료를 추가한 뒤 다시 점검해 보세요.</p>`;
+  $("#addMat").onclick = () => openAddMaterial();
+}
+
+// ════════════════════════════════════════════════════════
+// 14 발표 구성 · 15 내보내기
+// ════════════════════════════════════════════════════════
+let outlineDraft = null, saveTimer = null, editingKm = false;
+const draftTried = {};
+async function pageCompose(main, { soft }) {
+  const km = DASH.keyMessage;
+  const [out, mats] = await Promise.all([api("GET", `/rooms/${ROOM}/outline`), api("GET", `/rooms/${ROOM}/materials`)]);
+  const done = mats.materials.filter((m) => m.status === "완료");
+  if (!soft || !outlineDraft || outlineDraft.room !== ROOM) {
+    outlineDraft = { room: ROOM, items: out.items.map((o) => ({ title: o.title, description: o.description, materialIds: o.materials.map((m) => m.id) })) };
+    editingKm = false;
+  }
+  const confirmed = km.keyMessage && !editingKm;
+  const items = outlineDraft.items;
+  main.innerHTML = `
+    <div class="page-head"><div><h1 class="title"><em>발표 구성</em></h1><p class="sub">수집한 조사 자료를 바탕으로 발표 흐름을 정리해 보세요.</p></div>
+      <button class="btn ghost" id="exp" style="width:190px;color:var(--primary-dark)">발표 개요 내보내기 ↗</button></div>
+    ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><button class="btn ghost sm" id="editKm" style="height:30px;color:var(--primary-dark)">메시지 수정</button></div>
+        <p class="km-text">${esc(km.keyMessage)}</p><p class="tiny">AI 초안과 팀원의 의견을 함께 검토하여 완성한 메시지예요.</p></div>`
+    : `<div class="card soft km-card"><b style="color:var(--primary-dark)">AI가 제안한 메시지 초안</b>
+        <p class="km-text" id="draftTxt">${km.draft ? esc(km.draft) : done.length ? "AI가 자료와 팀원 의견을 읽고 초안을 만들고 있어요…" : "자료가 모이면 AI가 메시지 초안을 제안해요."}</p>
+        <p class="tiny">팀원 의견과 연결 자료를 확인한 후 최종 메시지를 직접 확정해 주세요.</p>
+        <a class="link small" id="seeNotes" style="display:inline-block;margin-top:14px">팀원 의견 ${km.draftNoteCount}건 참고 ↗</a></div>
+      <h2 class="section-title" style="margin-top:40px">발표에서 전달할 핵심 주장</h2>
+      <p class="section-sub">발표에서 강조할 한 가지 주장을 정하고, 조사 근거로 뒷받침해 보세요.</p>
+      <div class="card"><p class="tiny" style="color:var(--text);font-weight:600;margin-bottom:12px">우리 팀이 정한 주장</p>
+        <textarea class="input bare" id="km" placeholder="AI 초안과 팀원 의견을 참고해 우리 팀의 주장을 써 주세요.">${esc(km.keyMessage || "")}</textarea>
+        <div class="row" style="justify-content:flex-end"><button class="btn sm" id="saveKm" style="height:36px;width:100px">메시지 저장</button></div></div>
+      <p class="tiny" style="margin:14px 2px;color:var(--text-2)">이 문장은 팀이 직접 수정하고 확정하는 최종 발표 주장이에요.</p>`}
+    <h2 class="section-title" style="margin-top:44px">발표 목차</h2>
+    <p class="section-sub">조사 소주제와 별개로 발표 순서와 흐름을 구성해요. 끌어서 순서를 바꿀 수 있어요.</p>
+    <div id="ol">${items.map((o, n) => `<div class="outline-item" data-n="${n}" draggable="true">
+      <span class="handle" title="끌어서 순서 바꾸기">⋮⋮</span>
+      <span class="num">${String(n + 1).padStart(2, "0")}</span>
+      <div class="grow"><input class="input bare ol-t" data-t value="${esc(o.title)}" placeholder="목차 제목">
+        <input class="input bare ol-d" data-d value="${esc(o.description)}" placeholder="한 줄 설명"></div>
+      <span class="pill gray" style="height:30px;width:100px;justify-content:center">연결 자료 ${o.materialIds.length}건</span>
+      <button class="link" data-link style="white-space:nowrap;margin:0 6px">자료 연결 ↗</button><button class="icon-btn" data-del title="삭제">×</button></div>`).join("")}</div>
+    <button class="btn ghost block" id="addO" style="margin-top:22px">＋ &nbsp;발표 목차 추가</button>
+    <div class="card row between" style="margin-top:22px;padding:26px 22px"><div><h3 style="font-size:15px">참고문헌</h3><p class="tiny" style="margin-top:10px;color:var(--text-2)">목차에 연결된 자료를 기준으로 출처를 정리해요.</p></div>
+      <a class="link" id="refs" style="margin-right:6px">참고문헌 확인 →</a></div>`;
+  const rerender = () => pageCompose(main, { soft: true });
+  const saveOutline = () => api("PUT", `/rooms/${ROOM}/outline`, { items: items.filter((x) => x.title.trim()) });
+  // AI 초안: 아직 없고 자료가 있으면 한 번 만들어 둠
+  if (!confirmed && !km.draft && done.length && !draftTried[ROOM]) {
+    draftTried[ROOM] = true;
+    api("POST", `/rooms/${ROOM}/key-message/draft`).then((k) => {
+      DASH.keyMessage = k;
+      const t = $("#draftTxt"); if (t) { t.textContent = k.draft; $("#seeNotes").textContent = `팀원 의견 ${k.draftNoteCount}건 참고 ↗`; }
+    }).catch(() => { const t = $("#draftTxt"); if (t) t.textContent = "초안을 만들지 못했어요. 잠시 후 다시 열어 주세요."; draftTried[ROOM] = false; });
+  }
+  if ($("#seeNotes")) $("#seeNotes").onclick = async () => {
+    const { notes } = await api("GET", `/rooms/${ROOM}/notes`);
+    openLayer(`<div class="modal wide"><div class="row between"><h3 style="margin:0">팀원 의견</h3><button class="close" data-x>✕</button></div>
+      <p class="small muted" style="margin:6px 0 14px">자료마다 팀원이 남긴 의견이에요. 메시지를 확정할 때 참고하세요.</p>
+      ${notes.length ? notes.map((n) => `<div class="note"><div class="row"><span class="avatar">${initial(n.displayName)}</span><b class="small">${esc(n.displayName)}</b><span class="tiny">· ${esc(n.materialTitle)}</span></div>
+        <p class="small" style="margin:10px 0 0 38px">${esc(n.note)}</p></div>`).join("") : '<p class="small muted">아직 남긴 의견이 없어요.</p>'}</div>`);
+  };
+  if ($("#saveKm")) $("#saveKm").onclick = async () => {
+    const v = $("#km").value.trim(); if (!v) return toast("우리 팀의 주장을 써 주세요");
+    DASH.keyMessage = await api("PUT", `/rooms/${ROOM}/key-message`, { keyMessage: v });
+    editingKm = false; toast("핵심 메시지를 저장했어요"); rerender();
+  };
+  if ($("#editKm")) $("#editKm").onclick = () => { editingKm = true; rerender(); };
+  $("#addO").onclick = async () => { items.push({ title: "새 목차", description: "", materialIds: [] }); await saveOutline(); rerender(); };
+  const autosave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveOutline, 700); };
+  let dragFrom = null;
+  $$("#ol [data-n]").forEach((row) => {
+    const n = +row.dataset.n;
+    $("[data-t]", row).oninput = (e) => { items[n].title = e.target.value; autosave(); };
+    $("[data-d]", row).oninput = (e) => { items[n].description = e.target.value; autosave(); };
+    $("[data-del]", row).onclick = async () => { items.splice(n, 1); await saveOutline(); rerender(); };
+    row.ondragstart = (e) => { if (e.target.tagName === "INPUT") return e.preventDefault(); dragFrom = n; row.classList.add("dragging"); };
+    row.ondragend = () => row.classList.remove("dragging");
+    row.ondragover = (e) => { e.preventDefault(); row.classList.add("drop-to"); };
+    row.ondragleave = () => row.classList.remove("drop-to");
+    row.ondrop = async (e) => {
+      e.preventDefault(); row.classList.remove("drop-to");
+      if (dragFrom === null || dragFrom === n) return;
+      const [it] = items.splice(dragFrom, 1); items.splice(n, 0, it); dragFrom = null;
+      await saveOutline(); rerender();
+    };
+    $("[data-link]", row).onclick = () => {
+      const sel = new Set(items[n].materialIds);
+      const groups = [...DASH.subtopics.map((s) => [s.title, done.filter((m) => m.subtopic?.id === s.id)]), ["미분류", done.filter((m) => !m.subtopic)]].filter((g) => g[1].length);
+      openLayer(`<div class="modal wide"><div class="row between"><h3 style="margin:0">자료 연결 · ${esc(items[n].title)}</h3><button class="close" data-x>✕</button></div>
+        <div class="mlist" style="margin:16px 0;max-height:50vh;overflow:auto">${groups.map(([t, ms]) => `<p class="small" style="font-weight:700;color:var(--primary-dark);margin:14px 0 2px">${esc(t)}</p>
+          ${ms.map((m) => `<label><input type="checkbox" value="${m.id}" ${sel.has(m.id) ? "checked" : ""}><span class="grow">${esc(m.title)}</span><span class="tiny">${esc(m.publisher || "")}</span></label>`).join("")}`).join("") || '<p class="small muted">연결할 자료가 없어요.</p>'}</div>
+        <button class="btn block" id="linkOk">연결하기</button></div>`);
+      $("#linkOk").onclick = async () => {
+        items[n].materialIds = $$(".mlist input:checked").map((x) => x.value);
+        await saveOutline(); closeLayerQuiet(); rerender();
+      };
+    };
+  });
+  $("#refs").onclick = async () => {
+    await saveOutline();
+    const o = await api("GET", `/rooms/${ROOM}/outline`);
+    openLayer(`<div class="modal wide"><div class="row between"><h3 style="margin:0">참고문헌</h3><button class="close" data-x>✕</button></div>
+      <p class="small muted" style="margin:6px 0 14px">목차에 연결된 자료 ${o.references.length}건을 출처 기준으로 정리했어요.</p>
+      ${o.references.length ? `<ol class="small" style="padding-left:20px;line-height:2">${o.references.map((r) => `<li>${esc(r)}</li>`).join("")}</ol>` : '<p class="small muted">목차에 자료를 연결하면 여기에 정리돼요.</p>'}
+      <button class="btn ghost block" id="cpRef" style="margin-top:14px">복사하기</button></div>`);
+    $("#cpRef").onclick = async () => { await navigator.clipboard.writeText(o.references.join("\n")); toast("참고문헌을 복사했어요"); };
+  };
+  $("#exp").onclick = async () => {
+    await saveOutline();
+    const ex = await api("GET", `/rooms/${ROOM}/export`);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([ex.markdown], { type: "text/markdown" })); a.download = ex.filename; a.click();
+    openLayer(`<div class="modal" style="width:min(344px,92vw);padding:40px 28px 26px"><h3>발표 개요 내보내기 완료</h3>
+      <p class="muted small" style="margin:18px 0 22px">발표 개요가 성공적으로 내보내졌어요.</p>
+      <div class="kv export-list"><div>✓ 팀이 확정한 핵심 메시지</div><div>✓ 발표 목차와 각 목차의 주요 내용</div><div>✓ 목차별 연결된 조사 자료</div><div>✓ 참고문헌 및 출처 목록</div></div>
+      <button class="btn" data-x style="width:118px;margin-top:4px">확인</button></div>`);
+  };
+}

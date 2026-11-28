@@ -1,0 +1,13 @@
+# Render 무료 배포 설정 — GitHub 저장소를 연결하면 이 파일을 읽어서 자동으로 세팅됨
+services:
+  - type: web
+    name: took
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: GEMINI_API_KEY
+        sync: false          # 키는 Render 화면에서 직접 입력 (코드에 절대 안 넣음)
