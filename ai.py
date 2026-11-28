@@ -51,7 +51,9 @@ def ask_json(parts):
             global LAST_ERROR
             LAST_ERROR = f"{type(e).__name__}: {str(e)[:400]}"
             print("[Gemini 오류]", LAST_ERROR, flush=True)
-            if wait and any(c in str(e) for c in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED")):
+            busy = any(c in str(e) for c in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED"))
+            no_money = "402" in str(e) or "prepayment" in str(e)       # 크레딧 소진은 기다려도 안 풀림 → 바로 실패
+            if wait and busy and not no_money:
                 time.sleep(wait)
                 continue
             raise
