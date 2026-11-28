@@ -36,11 +36,13 @@ def client():
     return _client
 
 
-def ask_json(parts):
-    """Gemini에 JSON 응답 요청. 503·429면 기다렸다 재시도. 반환: (dict, 실제 처리 시간)"""
+def ask_json(parts, video=False):
+    """Gemini에 JSON 응답 요청. 503·429면 기다렸다 재시도. 반환: (dict, 실제 처리 시간)
+    video=True면 영상을 낮은 화질로 읽어 비용·시간을 줄임"""
     from google.genai import types
+    extra = {"media_resolution": types.MediaResolution.MEDIA_RESOLUTION_LOW} if video else {}
     cfg = types.GenerateContentConfig(response_mime_type="application/json",
-                                      automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True))
+                                      automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True), **extra)
     for wait in [5, 15, 30, None]:
         t = time.time()
         try:
@@ -72,10 +74,11 @@ def _meta(html, name):
 
 
 def extract_url(url):
-    info = {"title": "", "text": "", "method": "웹페이지", "error": "", "pdf_bytes": None}
+    info = {"title": "", "text": "", "method": "웹페이지", "error": "", "pdf_bytes": None, "youtube": None}
     vid = re.search(r"(?:youtu\.be/|[?&]v=|/shorts/)([A-Za-z0-9_-]{11})", url)
     if vid:
         info["method"] = "유튜브 자막"
+        info["youtube"] = f"https://www.youtube.com/watch?v={vid.group(1)}"
         try:
             r = requests.get("https://www.youtube.com/oembed", params={"url": url, "format": "json"}, timeout=TIMEOUT)
             info["title"] = r.json().get("title", "") if r.ok else ""
@@ -129,7 +132,7 @@ def match_subtopic(name, subtopics):
 
 
 # ── 요약·분류 ───────────────────────────────────────────
-def classify(topic, subtopics, text="", title="", files=None):
+def classify(topic, subtopics, text="", title="", files=None, video_url=None):
     """files: [(bytes, mime)] 캡처·PDF.
     반환: (dict(title, summary[3], subtopic, alsoFits[], related, sourceType, publisher, publishedAt, cautionFlags[]), 걸린 시간)"""
     if FAKE:
@@ -160,7 +163,12 @@ def classify(topic, subtopics, text="", title="", files=None):
         from google.genai import types
         parts = [types.Part.from_bytes(data=b, mime_type=m) for b, m in files]
         prompt = prompt.replace("아래 자료를 읽고", "첨부한 캡처·파일을 읽고")
-    data, took = ask_json(parts + [prompt])
+    if video_url:                                   # 자막을 못 가져온 유튜브 → Gemini가 영상을 직접 봄
+        from google.genai import types
+        parts = [types.Part(file_data=types.FileData(file_uri=video_url))]
+        prompt = prompt.replace("아래 자료를 읽고", "첨부한 유튜브 영상을 보고 (말·자막·화면 글자 기준)")
+        prompt = prompt.replace("- sourceType:", "- sourceType: 유튜브 영상이면 \"영상\"으로 하되, 방송사·공공기관 공식 채널이면 그 종류로.\n  sourceType 후보:")
+    data, took = ask_json(parts + [prompt], video=bool(video_url))
     data["subtopic"] = match_subtopic(data.get("subtopic"), subtopics)
     data["alsoFits"] = [m for m in (match_subtopic(s, subtopics) for s in (data.get("alsoFits") or [])) if m and m != data["subtopic"]]
     if data.get("sourceType") not in SOURCE_TYPES:

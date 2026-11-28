@@ -418,7 +418,7 @@ async def add_material(roomId: str, request: Request, x_member_id: str = Header(
             err(400, "file_too_large", "파일을 나눠 올려주세요")
         payload.append((data, f.content_type or ("application/pdf" if f.filename.lower().endswith(".pdf") else "image/png")))
 
-    text, title = "", ""
+    text, title, video_url = "", "", None
     if inputType == "link":
         if not url:
             err(400, "url_required", "링크를 넣어주세요")
@@ -426,6 +426,8 @@ async def add_material(roomId: str, request: Request, x_member_id: str = Header(
         text, title = info["text"], info["title"]
         if len(text) < ai.MIN_TEXT and info.get("pdf_bytes"):
             payload = [(info["pdf_bytes"], "application/pdf")]
+        elif len(text) < ai.MIN_TEXT and info.get("youtube"):
+            video_url = info["youtube"]                    # 자막이 없거나 막힘 → 영상 자체를 AI에게
         elif len(text) < ai.MIN_TEXT:                    # 본문을 못 읽음 → 캡처 요청
             mat.title, mat.status = title or url, "읽기실패"
             mat.processingSec = round(time.time() - t0, 1)
@@ -439,10 +441,16 @@ async def add_material(roomId: str, request: Request, x_member_id: str = Header(
         err(400, "file_required", "캡처나 PDF 파일을 올려주세요")
 
     try:
-        r, _ = await run_in_threadpool(ai.classify, room.topic, [x.title for x in subs], text, title, payload or None)
-    except Exception:                                    # AI 지연·오류 → 처리중으로 두고 나중에 재시도
-        mat.status = "처리중"; s.add(mat); s.commit()
-        return {"materialId": mat.id, "status": "처리중", "message": "정리 중이에요. 잠시 후 다시 확인해 주세요"}
+        r, _ = await run_in_threadpool(ai.classify, room.topic, [x.title for x in subs], text, title, payload or None, video_url)
+    except Exception as e:                               # AI 오류 → 읽기 실패로 두고 캡처·재시도 안내
+        ai.LAST_ERROR = f"classify {type(e).__name__}: {str(e)[:300]}"
+        print("[자료 정리 오류]", ai.LAST_ERROR, flush=True)
+        mat.title = mat.title or title or (url or "자료")
+        mat.status = "읽기실패"; mat.processingSec = round(time.time() - t0, 1)
+        s.add(mat); s.commit()
+        hub.notify(roomId, "materials")
+        return {"materialId": mat.id, "status": "읽기실패", "message": "자료를 정리하지 못했어요. 캡처를 올려주세요",
+                "title": mat.title, "processingSec": mat.processingSec}
 
     by_name = {x.title: x for x in subs}
     main = by_name.get(r.get("subtopic")) if r.get("related", True) else None
