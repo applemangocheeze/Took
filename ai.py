@@ -287,8 +287,7 @@ def draft_key_message(topic, materials, notes):
 
 def health():
     """AI 연결 확인 (키는 보여주지 않음): 짧은 요청 1번"""
-    info = {"model": MODEL, "fake": FAKE, "keySet": bool(os.environ.get("GEMINI_API_KEY")), "lastError": LAST_ERROR,
-            "lastRaw": LAST_RAW[:300]}
+    info = {"model": MODEL, "fake": FAKE, "keySet": bool(os.environ.get("GEMINI_API_KEY")), "lastError": LAST_ERROR[:200]}
     if FAKE or not info["keySet"]:
         return info
     t = time.time()
