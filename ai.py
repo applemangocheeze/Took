@@ -24,6 +24,7 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleW
 SOURCE_TYPES = ["공공기관", "학술", "언론", "블로그SNS", "위키", "영상"]
 
 _client = None
+LAST_ERROR = ""
 
 
 def client():
@@ -47,6 +48,9 @@ def ask_json(parts):
         except json.JSONDecodeError:
             return {}, time.time() - t
         except Exception as e:
+            global LAST_ERROR
+            LAST_ERROR = f"{type(e).__name__}: {str(e)[:400]}"
+            print("[Gemini 오류]", LAST_ERROR, flush=True)
             if wait and any(c in str(e) for c in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED")):
                 time.sleep(wait)
                 continue
@@ -254,3 +258,17 @@ def draft_key_message(topic, materials, notes):
 팀원 의견:
 {nts}"""])
     return (data.get("message") or "").strip()
+
+
+def health():
+    """AI 연결 확인 (키는 보여주지 않음): 짧은 요청 1번"""
+    info = {"model": MODEL, "fake": FAKE, "keySet": bool(os.environ.get("GEMINI_API_KEY")), "lastError": LAST_ERROR}
+    if FAKE or not info["keySet"]:
+        return info
+    t = time.time()
+    try:
+        r = client().models.generate_content(model=MODEL, contents=['{"ok": true} 를 그대로 출력'])
+        info.update(ok=True, reply=(r.text or "")[:50], sec=round(time.time() - t, 1))
+    except Exception as e:
+        info.update(ok=False, error=f"{type(e).__name__}: {str(e)[:400]}", sec=round(time.time() - t, 1))
+    return info

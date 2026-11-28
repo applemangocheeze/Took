@@ -52,6 +52,11 @@ if os.path.isdir(WEB_DIR):                       # 프론트 파일(web 폴더)�
     app.mount("/app", StaticFiles(directory=WEB_DIR, html=True), name="web")
 
 
+@app.get("/health/ai", summary="AI(Gemini) 연결 확인 — 키 설정 여부·모델·마지막 오류")
+def health_ai():
+    return ai.health()
+
+
 @app.get("/", include_in_schema=False)
 def _home():
     return RedirectResponse("/app/" if os.path.isdir(WEB_DIR) else "/docs")
