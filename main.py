@@ -623,7 +623,7 @@ def run_check(roomId: str, body: CheckIn = CheckIn(), s: Session = Depends(get_s
             old = olds.pop(itype, None)
             found.append((st, state, itype, reason, old))
             if not old or old.reason != reason or not old.question:
-                need_q.append({"key": f"{st.id}|{itype}", "subtopic": st.title, "issueType": itype, "reason": reason,
+                need_q.append({"key": f"q{len(need_q) + 1}", "id": f"{st.id}|{itype}", "subtopic": st.title, "issueType": itype, "reason": reason,
                                "items": [(m.sourceType, m.title) for m in ms if m.status == "완료"]})
         for c in olds.values():                  # 이번엔 안 걸림 → 판단이 있으면 기록만 남기고, 없으면 지움
             if c.decision:
@@ -636,9 +636,10 @@ def run_check(roomId: str, body: CheckIn = CheckIn(), s: Session = Depends(get_s
         ai.LAST_ERROR = f"check_questions {type(e).__name__}: {str(e)[:300]}"
         print("[점검 질문 오류]", ai.LAST_ERROR, flush=True)
         q = {}
+    by_id = {n["id"]: q.get(n["key"]) for n in need_q}       # AI에겐 q1·q2 같은 짧은 번호만 줌
     for st, state, itype, reason, old in found:
         c = old or CheckIssue(roomId=roomId, subtopicId=st.id, issueType=itype, state=state)
-        qa = q.get(f"{st.id}|{itype}")
+        qa = by_id.get(f"{st.id}|{itype}")
         if qa or not c.question:
             qa = qa or {}
             c.question = qa.get("question") or f"{st.title}: {reason}. 팀은 어떻게 볼까요?"
