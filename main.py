@@ -22,14 +22,14 @@ from typing import Dict, List, Optional, Set
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
 import ai
 import seed
-from db import (CheckIssue, Material, MaterialNote, Member, OutlineItem, OutlineMaterial, Room,
+from db import (CheckIssue, Material, MaterialFile, MaterialNote, Member, OutlineItem, OutlineMaterial, Room,
                 Subtopic, SubtopicAssignee, get_session, init_db, to_list, to_text)
 
 # ── 점검 기준 (가설 · 테스트②로 확정 예정) ─────────────────
@@ -192,6 +192,7 @@ def delete_room(roomId: str, s: Session = Depends(get_session), x_member_id: str
         select(OutlineItem).where(OutlineItem.roomId == roomId),
         select(CheckIssue).where(CheckIssue.roomId == roomId),
         select(MaterialNote).where(MaterialNote.materialId.in_(mat_ids or [""])),
+        select(MaterialFile).where(MaterialFile.materialId.in_(mat_ids or [""])),
         select(Material).where(Material.roomId == roomId),
         select(SubtopicAssignee).where(SubtopicAssignee.subtopicId.in_(sub_ids or [""])),
         select(Subtopic).where(Subtopic.roomId == roomId),
@@ -305,21 +306,20 @@ def join_info(inviteCode: str, s: Session = Depends(get_session)):
             "members": [{"id": m.id, "displayName": m.displayName, "role": m.role} for m in members]}
 
 
-@app.post("/guide/extract", summary="과제 안내문 파일(PDF·TXT) → 글자")
+@app.post("/guide/extract", summary="과제 안내문 파일(PDF·Word·한글·TXT) → 글자")
 async def guide_extract(request: Request):
     form = await request.form()
     f = form.get("file")
     if not f or isinstance(f, str):
         err(400, "file_required", "파일을 골라주세요")
     data = await f.read()
-    name = (f.filename or "").lower()
-    if name.endswith(".pdf"):
-        import io
-        from pypdf import PdfReader
-        text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages[:15])
-    else:
-        text = data.decode("utf-8", errors="ignore")
-    return {"text": text.strip()[:8000]}
+    try:
+        text = ai.extract_guide_text(f.filename, data)
+    except Exception:
+        err(400, "unreadable", "파일을 읽지 못했어요. 내용을 복사해서 붙여넣어 주세요")
+    if not text.strip():
+        err(400, "empty", "파일에서 글자를 찾지 못했어요. 내용을 복사해서 붙여넣어 주세요")
+    return {"text": text[:8000]}
 
 
 class DemoIn(BaseModel):
@@ -470,14 +470,16 @@ async def add_material(roomId: str, request: Request, x_member_id: str = Header(
         mat = Material(roomId=roomId, addedByMemberId=member.id, inputType=inputType, url=url)
     mat.inputType = inputType
 
-    payload = []
+    payload, uploads = [], []
     for f in files:
         data = await f.read()
         if len(data) > MAX_FILE_MB * 1024 * 1024:
             err(400, "file_too_large", "파일을 나눠 올려주세요")
-        payload.append((data, f.content_type or ("application/pdf" if f.filename.lower().endswith(".pdf") else "image/png")))
+        mime = f.content_type or ("application/pdf" if f.filename.lower().endswith(".pdf") else "image/png")
+        payload.append((data, mime))
+        uploads.append((f.filename, mime, data))
 
-    text, title, video_url = "", "", None
+    text, title, video_url, info = "", "", None, {}
     if inputType == "link":
         if not url:
             err(400, "url_required", "링크를 넣어주세요")
@@ -506,7 +508,7 @@ async def add_material(roomId: str, request: Request, x_member_id: str = Header(
         print("[자료 정리 오류]", ai.LAST_ERROR, flush=True)
         mat.title = mat.title or title or (url or "자료")
         mat.status = "읽기실패"; mat.processingSec = round(time.time() - t0, 1)
-        s.add(mat); s.commit()
+        s.add(mat); s.flush(); save_files(s, mat, uploads); s.commit()
         hub.notify(roomId, "materials")
         return {"materialId": mat.id, "status": "읽기실패", "message": "자료를 정리하지 못했어요. 캡처를 올려주세요",
                 "title": mat.title, "processingSec": mat.processingSec}
@@ -517,17 +519,57 @@ async def add_material(roomId: str, request: Request, x_member_id: str = Header(
     mat.summary = "\n".join(r.get("summary", [])[:3])
     mat.subtopicId = main.id if main else None
     mat.sourceType = r.get("sourceType", "")
-    mat.publisher = r.get("publisher") or ""
-    mat.publishedAt = r.get("publishedAt")
+    mat.publisher = info.get("publisher") or r.get("publisher") or ""      # 페이지·채널 정보가 있으면 우선
+    mat.publishedAt = info.get("publishedAt") or r.get("publishedAt")      # 기사 메타데이터·유튜브 업로드일 우선
     flags = list(r.get("cautionFlags") or [])
+    if mat.publishedAt and mat.publisher and "정보부족" in flags:
+        flags.remove("정보부족")
     if mat.publishedAt and mat.publishedAt[:4].isdigit() and date.today().year - int(mat.publishedAt[:4]) >= OLD_YEARS:
         flags.append("오래됨")
     mat.cautionFlags = ",".join(dict.fromkeys(flags))
     mat.status = "완료"
     mat.processingSec = round(time.time() - t0, 1)
-    s.add(mat); s.commit()
+    s.add(mat); s.flush(); save_files(s, mat, uploads); s.commit()
     hub.notify(roomId, "materials", materialId=mat.id)
     return {"materialId": mat.id, "status": "완료", **material_out(s, mat, member.id)}
+
+
+def save_files(s, mat, uploads):
+    """올린 캡처·PDF 원본 저장 (다시 올리면 바꿔 끼움)"""
+    if not uploads:
+        return
+    for old in s.exec(select(MaterialFile).where(MaterialFile.materialId == mat.id)).all():
+        s.delete(old)
+    s.flush()
+    for i, (name, mime, data) in enumerate(uploads):
+        s.add(MaterialFile(materialId=mat.id, orderNo=i, filename=name or f"file{i + 1}", mime=mime, size=len(data), data=data))
+
+
+BLOG_HOSTS = ("blog.naver.com", "m.blog.naver.com", "tistory.com", "brunch.co.kr", "velog.io", "medium.com", "post.naver.com")
+
+
+def kind_of(m):
+    """자료 종류 꼬리표: 뉴스·유튜브·블로그·논문·기관·웹·이미지·PDF·메모"""
+    if m.inputType == "capture":
+        return "이미지"
+    if m.inputType == "pdf":
+        return "PDF"
+    if m.inputType == "memo":
+        return "메모"
+    u = (m.url or "").lower()
+    if "youtube.com" in u or "youtu.be" in u:
+        return "유튜브"
+    if any(h in u for h in BLOG_HOSTS) or m.sourceType == "블로그SNS":
+        return "블로그"
+    if u.endswith(".pdf"):
+        return "PDF"
+    return {"언론": "뉴스", "학술": "논문", "공공기관": "기관", "위키": "위키", "영상": "영상"}.get(m.sourceType, "웹")
+
+
+def files_of(s, material_id):
+    rows = s.exec(select(MaterialFile.id, MaterialFile.filename, MaterialFile.mime, MaterialFile.size)
+                  .where(MaterialFile.materialId == material_id).order_by(MaterialFile.orderNo)).all()
+    return [{"id": r[0], "name": r[1], "mime": r[2], "size": r[3], "url": f"/files/{r[0]}"} for r in rows]
 
 
 def material_out(s, m, me=None, detail=True):
@@ -537,7 +579,8 @@ def material_out(s, m, me=None, detail=True):
            "subtopic": {"id": st.id, "title": st.title} if st else None,
            "sourceType": m.sourceType, "publisher": m.publisher, "publishedAt": m.publishedAt,
            "cautionFlags": [{"flag": f, "message": CAUTION.get(f, f)} for f in flags_of(m)],
-           "isKey": m.isKey, "addedBy": names.get(m.addedByMemberId),
+           "isKey": m.isKey, "addedBy": names.get(m.addedByMemberId), "kind": kind_of(m),
+           "subtopicByTeam": m.subtopicEdited,
            "createdAt": m.createdAt.isoformat() if m.createdAt else None}
     notes = s.exec(select(MaterialNote).where(MaterialNote.materialId == m.id)).all()
     out["reviewedCount"] = sum(n.reviewed for n in notes)
@@ -545,10 +588,20 @@ def material_out(s, m, me=None, detail=True):
     if detail:
         out["summary"] = [x for x in m.summary.split("\n") if x]
         out["processingSec"] = m.processingSec
+        out["files"] = files_of(s, m.id)
         out["notes"] = [{"memberId": n.memberId, "displayName": names.get(n.memberId), "note": n.note,
                          "reviewed": n.reviewed, "isMine": n.memberId == me,
                          "updatedAt": n.updatedAt.isoformat()} for n in notes]
     return out
+
+
+@app.get("/files/{fileId}", summary="③ 올린 캡처·PDF 원본 보기 (새 창)")
+def get_file(fileId: str, s: Session = Depends(get_session)):
+    f = s.get(MaterialFile, fileId) or err(404, "file_not_found", "파일을 찾을 수 없어요")
+    from urllib.parse import quote
+    return Response(content=f.data, media_type=f.mime or "application/octet-stream",
+                    headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(f.filename or 'file')}",
+                             "Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/rooms/{roomId}/materials", summary="③ 자료 목록 (소주제로 거르기: ?subtopicId= / 미분류: ?subtopicId=none)")
@@ -591,6 +644,7 @@ def patch_material(materialId: str, body: MaterialPatch, s: Session = Depends(ge
         mat.subtopicId = st.id
     if mat.subtopicId != before:
         room.aiEditCount += 1; s.add(room)
+        mat.subtopicEdited = True                    # 팀이 직접 바꿈 → 화면에서 'AI 분류' 대신 '소주제'로 표시
     if body.isKey is not None:
         mat.isKey = body.isKey
     s.add(mat); s.commit()

@@ -286,3 +286,38 @@ textarea.input.bare { min-height: 70px; font-size: 15px; font-weight: 700; line-
 .more-menu button:hover { background: var(--field); }
 .more-menu button.danger { color: var(--bad); }
 .proj-card h3 { padding-right: 30px; }
+
+/* 사이드바 고정 + 접기 */
+.sidebar { position: fixed; left: 0; top: 0; bottom: 0; height: 100vh; overflow-y: auto; z-index: 30; transition: width .2s; }
+.main { margin-left: 240px; transition: margin-left .2s; }
+.logo-row { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.logo-row .logo { border-bottom: 0; margin-bottom: 0; }
+.side-toggle { width: 28px; height: 28px; border-radius: 8px; color: var(--text-3); font-size: 15px; margin-bottom: 14px; }
+.side-toggle:hover { background: var(--field); color: var(--text); }
+body.side-closed .sidebar { width: 76px; padding: 20px 10px; }
+body.side-closed .main { margin-left: 76px; }
+body.side-closed .sidebar .lbl { display: none; }
+body.side-closed .logo-row { flex-direction: column; gap: 6px; }
+body.side-closed .logo { padding: 4px 0 0; justify-content: center; }
+body.side-closed .side-toggle { margin-bottom: 10px; }
+body.side-closed .nav a { justify-content: center; padding: 11px 0; }
+body.side-closed .nav-back { justify-content: center; }
+body.side-closed .proj-box { padding: 10px 0; text-align: center; }
+body.side-closed .proj-box span { justify-content: center; margin-top: 0; }
+body.side-closed .ico-s { margin-right: 0; width: 16px; height: 16px; }
+body.side-closed .me { justify-content: center; }
+@media (max-width: 900px) { .main { margin-left: 0 !important; } }
+
+/* 자료함 카드 프로필 · 상세 이미지 · 업로드 목록 */
+.avatar.sm { width: 22px; height: 22px; font-size: 10.5px; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.gallery a { display: block; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--field); aspect-ratio: 4 / 3; }
+.gallery img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .2s; }
+.gallery a:hover img { transform: scale(1.04); }
+.gallery a:only-child { aspect-ratio: auto; grid-column: 1 / -1; }
+.gallery a:only-child img { height: auto; max-height: 420px; object-fit: contain; }
+.file-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 200px; overflow-y: auto; text-align: left; }
+.file-chip { display: flex; align-items: center; gap: 10px; background: var(--field); border-radius: 10px; padding: 6px 10px; font-size: 12.5px; }
+.file-chip img { width: 36px; height: 36px; object-fit: cover; border-radius: 6px; }
+.file-chip button { color: var(--text-3); font-size: 16px; }
+.pdf-ico { width: 36px; height: 36px; border-radius: 6px; background: var(--bad-soft); color: var(--bad); font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }

@@ -36,12 +36,12 @@ def client():
     return _client
 
 
-def ask_json(parts, video=False):
+def ask_json(parts, video=False, temperature=0.3):
     """Gemini에 JSON 응답 요청. 503·429면 기다렸다 재시도. 반환: (dict, 실제 처리 시간)
     video=True면 영상을 낮은 화질로 읽어 비용·시간을 줄임"""
     from google.genai import types
     extra = {"media_resolution": types.MediaResolution.MEDIA_RESOLUTION_LOW} if video else {}
-    cfg = types.GenerateContentConfig(response_mime_type="application/json",
+    cfg = types.GenerateContentConfig(response_mime_type="application/json", temperature=temperature,
                                       automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True), **extra)
     for wait in [5, 15, 30, None]:
         t = time.time()
@@ -73,15 +73,136 @@ def _meta(html, name):
     return m.group(1).strip() if m else ""
 
 
+DATE_RE = re.compile(r"(20\d{2}|19\d{2})[-./년 ]\s*(\d{1,2})[-./월 ]\s*(\d{1,2})")
+
+
+def _norm_date(v):
+    m = DATE_RE.search(v or "")
+    if not m:
+        return None
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return f"{y:04d}-{mo:02d}-{d:02d}" if 1 <= mo <= 12 and 1 <= d <= 31 else None
+
+
+def page_date(html, url=""):
+    """기사 발행일: 메타 태그 → 구조화 데이터 → 본문 표기 순서로 찾기"""
+    for name in ("article:published_time", "og:article:published_time", "og:published_time", "pubdate", "publishdate",
+                 "date", "dc.date", "dc.date.issued", "article.published", "parsely-pub-date", "sailthru.date"):
+        d = _norm_date(_meta(html, name))
+        if d:
+            return d
+    for pat in (r'"datePublished"\s*:\s*"([^"]+)"', r'itemprop=["\']datePublished["\'][^>]*content=["\']([^"\']+)',
+                r'data-date-time=["\']([^"\']+)', r'<time[^>]+datetime=["\']([^"\']+)'):
+        m = re.search(pat, html, re.I)
+        if m and _norm_date(m.group(1)):
+            return _norm_date(m.group(1))
+    try:
+        import trafilatura
+        meta = trafilatura.extract_metadata(html, default_url=url)
+        if meta and meta.date:
+            return _norm_date(meta.date)
+    except Exception:
+        pass
+    m = re.search(r"(?:입력|등록|발행|게재|작성)\s*[:：]?\s*(20\d{2}[-.]\s*\d{1,2}[-.]\s*\d{1,2})", html)
+    return _norm_date(m.group(1)) if m else None
+
+
+def youtube_date(video_id):
+    """유튜브 업로드 날짜 (영상 페이지의 uploadDate·publishDate)"""
+    try:
+        r = requests.get(f"https://www.youtube.com/watch?v={video_id}", headers=HEADERS, timeout=TIMEOUT)
+        for pat in (r'"uploadDate"\s*:\s*"([^"]+)"', r'"publishDate"\s*:\s*"([^"]+)"',
+                    r'itemprop="(?:uploadDate|datePublished)"\s+content="([^"]+)"'):
+            m = re.search(pat, r.text)
+            if m:
+                return _norm_date(m.group(1))
+    except Exception:
+        pass
+    return None
+
+
+def extract_guide_text(filename, data):
+    """과제 안내문 파일 → 글자. PDF · Word(docx) · 한글(hwpx, hwp) · txt"""
+    import zipfile
+    name = (filename or "").lower()
+    strip = lambda x: re.sub(r"[ \t]+", " ", x).strip()
+    if name.endswith(".pdf") or data[:4] == b"%PDF":
+        from pypdf import PdfReader
+        return strip("\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages[:15]))
+    if name.endswith(".docx"):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            xml = z.read("word/document.xml").decode("utf-8", "ignore")
+        xml = re.sub(r"</w:p>", "\n", xml)
+        xml = re.sub(r"<w:tab/>", " ", xml)
+        return strip(html_unescape(re.sub(r"<[^>]+>", "", xml)))
+    if name.endswith(".hwpx"):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            parts = sorted(n for n in z.namelist() if re.match(r"Contents/section\d+\.xml", n))
+            xml = "\n".join(z.read(n).decode("utf-8", "ignore") for n in parts)
+        xml = re.sub(r"</hp:p>", "\n", xml)
+        return strip(html_unescape(re.sub(r"<[^>]+>", "", xml)))
+    if name.endswith(".hwp"):
+        import olefile, zlib, struct
+        ole = olefile.OleFileIO(io.BytesIO(data))
+        compressed = bool(struct.unpack("<I", ole.openstream("FileHeader").read()[36:40])[0] & 1)
+        out = []
+        for entry in sorted((e for e in ole.listdir() if e[0] == "BodyText"), key=lambda e: int(e[1][7:] or 0)):
+            raw = ole.openstream(entry).read()
+            if compressed:
+                raw = zlib.decompress(raw, -15)
+            i = 0
+            while i + 4 <= len(raw):
+                head = struct.unpack("<I", raw[i:i + 4])[0]
+                tag, size = head & 0x3FF, (head >> 20) & 0xFFF
+                i += 4
+                if size == 0xFFF:
+                    size = struct.unpack("<I", raw[i:i + 4])[0]; i += 4
+                if tag == 67:                                   # 문단 글자 (HWPTAG_PARA_TEXT)
+                    out.append(_hwp_para(raw[i:i + size]))
+                i += size
+        text = "\n".join(x for x in out if x.strip())
+        if not text and ole.exists("PrvText"):                  # 미리보기 글자로 대신
+            text = ole.openstream("PrvText").read().decode("utf-16-le", "ignore")
+        return strip(text)
+    return strip(data.decode("utf-8", "ignore"))
+
+
+def _hwp_para(b):
+    """한글 문단 글자: 0~31번 제어 문자 중 표·그림 같은 것(8칸짜리)은 건너뜀"""
+    import struct
+    chars, k, n = [], 0, len(b) // 2
+    while k < n:
+        c = struct.unpack("<H", b[2 * k:2 * k + 2])[0]
+        if c < 32:
+            if c in (0, 10, 13) or c >= 24:
+                if c == 10:
+                    chars.append("\n")
+                k += 1
+            else:
+                k += 8
+            continue
+        chars.append(chr(c)); k += 1
+    return "".join(chars)
+
+
+def html_unescape(t):
+    import html as _h
+    return _h.unescape(t)
+
+
 def extract_url(url):
-    info = {"title": "", "text": "", "method": "웹페이지", "error": "", "pdf_bytes": None, "youtube": None}
+    info = {"title": "", "text": "", "method": "웹페이지", "error": "", "pdf_bytes": None, "youtube": None,
+            "publishedAt": None, "publisher": ""}
     vid = re.search(r"(?:youtu\.be/|[?&]v=|/shorts/)([A-Za-z0-9_-]{11})", url)
     if vid:
         info["method"] = "유튜브 자막"
         info["youtube"] = f"https://www.youtube.com/watch?v={vid.group(1)}"
         try:
             r = requests.get("https://www.youtube.com/oembed", params={"url": url, "format": "json"}, timeout=TIMEOUT)
-            info["title"] = r.json().get("title", "") if r.ok else ""
+            if r.ok:
+                info["title"] = r.json().get("title", "")
+                info["publisher"] = r.json().get("author_name", "")      # 채널 이름
+            info["publishedAt"] = youtube_date(vid.group(1))
             from youtube_transcript_api import YouTubeTranscriptApi
             try:
                 fetched = YouTubeTranscriptApi().fetch(vid.group(1), languages=["ko", "en"])
@@ -109,6 +230,8 @@ def extract_url(url):
         t = re.search(r"<title>(.*?)</title>", html, re.S | re.I)
         info["title"] = _meta(html, "og:title") or (t.group(1).strip() if t else "")
         info["text"] = trafilatura.extract(html, include_comments=False, include_tables=False) or ""
+        info["publishedAt"] = page_date(html, fetch_url)
+        info["publisher"] = _meta(html, "og:site_name") or ""
         if r.status_code >= 400:
             info["error"] = f"HTTP {r.status_code}"
     except Exception as e:
@@ -168,7 +291,7 @@ def classify(topic, subtopics, text="", title="", files=None, video_url=None):
         parts = [types.Part(file_data=types.FileData(file_uri=video_url))]
         prompt = prompt.replace("아래 자료를 읽고", "첨부한 유튜브 영상을 보고 (말·자막·화면 글자 기준)")
         prompt = prompt.replace("- sourceType:", "- sourceType: 유튜브 영상이면 \"영상\"으로 하되, 방송사·공공기관 공식 채널이면 그 종류로.\n  sourceType 후보:")
-    data, took = ask_json(parts + [prompt], video=bool(video_url))
+    data, took = ask_json(parts + [prompt], video=bool(video_url), temperature=0)   # 같은 자료면 같은 결과
     data["subtopic"] = match_subtopic(data.get("subtopic"), subtopics)
     data["alsoFits"] = [m for m in (match_subtopic(s, subtopics) for s in (data.get("alsoFits") or [])) if m and m != data["subtopic"]]
     if data.get("sourceType") not in SOURCE_TYPES:

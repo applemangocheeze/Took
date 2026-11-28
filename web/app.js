@@ -52,7 +52,8 @@ const initial = (name) => esc((name || "?").length >= 2 ? name.slice(-2, -1) : n
 const stateCls = (st) => ({ "양호": "ok", "확인 필요": "warn", "보완 필요": "bad" }[st] || "gray");
 const issueCls = (t) => (ISSUE_BAD.includes(t) ? "bad" : "warn");
 const inviteUrl = (code) => `${location.origin}${location.pathname}#/join/${code}`;
-const typeTag = (t) => `<span class="tag">${{ link: "URL", capture: "IMG", pdf: "PDF", memo: "TEXT" }[t] || esc(t)}</span>`;
+const kindOf = (m) => m.kind || { link: "웹", capture: "이미지", pdf: "PDF", memo: "메모" }[m.inputType] || m.inputType;
+const typeTag = (m) => `<span class="tag">${esc(kindOf(m))}</span>`;
 const go = (hash) => { location.hash = hash; };
 function relTime(iso) {
   const d = new Date(iso), now = new Date();
@@ -133,24 +134,36 @@ const ICON = {
   check: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m8 11 2 2 4-4M20 20l-4-4"/></svg>',
   slide: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="m7 13 3-3 3 2 4-4M12 17v3M8 21h8"/></svg>',
 };
+const collapsed = () => localStorage.getItem("took_side") === "closed";
+function applySide() { document.body.classList.toggle("side-closed", collapsed()); }
+function sideToggle() {
+  return `<button class="side-toggle" id="sideT" title="${collapsed() ? "사이드바 열기" : "사이드바 접기"}">${collapsed() ? "»" : "«"}</button>`;
+}
+function bindSideToggle() {
+  applySide();
+  const b = $("#sideT"); if (!b) return;
+  b.onclick = () => { localStorage.setItem("took_side", collapsed() ? "open" : "closed"); applySide(); b.textContent = collapsed() ? "»" : "«"; b.title = collapsed() ? "사이드바 열기" : "사이드바 접기"; };
+}
 function renderSidebar(active) {
   const sb = $("#sidebar");
   if (!ROOM || !DASH) {
-    const soon = (i, l) => `<a data-soon><span class="ico">${ICON[i]}</span>${l}</a>`;
-    sb.innerHTML = `<a class="logo" href="#/"><i></i>Took</a>
-      <nav class="nav"><a href="#/" class="${active === "home" ? "on" : ""}"><span class="ico">${ICON.home}</span>홈</a>
-      <a href="#/new" class="${active === "new" ? "on" : ""}"><span class="ico">${ICON.plus}</span>새 프로젝트</a></nav>
+    const soon = (i, l) => `<a data-soon title="${l}"><span class="ico">${ICON[i]}</span><span class="lbl">${l}</span></a>`;
+    sb.innerHTML = `<div class="logo-row"><a class="logo" href="#/"><i></i><span class="lbl">Took</span></a>${sideToggle()}</div>
+      <nav class="nav"><a href="#/" class="${active === "home" ? "on" : ""}" title="홈"><span class="ico">${ICON.home}</span><span class="lbl">홈</span></a>
+      <a href="#/new" class="${active === "new" ? "on" : ""}" title="새 프로젝트"><span class="ico">${ICON.plus}</span><span class="lbl">새 프로젝트</span></a></nav>
       <div class="side-bottom"><nav class="nav">${soon("search", "검색")}${soon("bell", "알림함")}${soon("gear", "설정")}${soon("help", "도움말")}</nav>
-        <div class="me"><span class="avatar">${initial(store.name)}</span>${esc(store.name || "내 프로필")}</div></div>`;
+        <div class="me"><span class="avatar">${initial(store.name)}</span><span class="lbl">${esc(store.name || "내 프로필")}</span></div></div>`;
     $$("[data-soon]", sb).forEach((a) => (a.onclick = () => toast("다음 버전에서 제공할 기능이에요")));
+    bindSideToggle();
     return;
   }
   const r = DASH.room;
   const nav = [["", "dash", "대시보드"], ["materials", "folder", "자료함"], ["check", "check", "빈 곳 점검"], ["compose", "slide", "발표 구성"]];
-  sb.innerHTML = `<a class="logo" href="#/"><i></i>Took</a>
-    <a class="nav-back" href="#/">← 홈으로 돌아가기</a>
-    <a class="proj-box" href="#/r/${ROOM}/settings"><b>${esc(r.title)}</b><span><span class="ico-s">${ICON.gear}</span>프로젝트 설정</span></a>
-    <nav class="nav">${nav.map(([p, i, l]) => `<a href="#/r/${ROOM}${p ? "/" + p : ""}" class="${active === p ? "on" : ""}"><span class="ico">${ICON[i]}</span>${l}</a>`).join("")}</nav>`;
+  sb.innerHTML = `<div class="logo-row"><a class="logo" href="#/"><i></i><span class="lbl">Took</span></a>${sideToggle()}</div>
+    <a class="nav-back" href="#/" title="홈으로 돌아가기">← <span class="lbl">홈으로 돌아가기</span></a>
+    <a class="proj-box" href="#/r/${ROOM}/settings" title="프로젝트 설정"><b class="lbl">${esc(r.title)}</b><span><span class="ico-s">${ICON.gear}</span><span class="lbl">프로젝트 설정</span></span></a>
+    <nav class="nav">${nav.map(([p, i, l]) => `<a href="#/r/${ROOM}${p ? "/" + p : ""}" class="${active === p ? "on" : ""}" title="${l}"><span class="ico">${ICON[i]}</span><span class="lbl">${l}</span></a>`).join("")}</nav>`;
+  bindSideToggle();
 }
 
 // ── 라우터 ──
@@ -276,7 +289,7 @@ function projectForm(v = {}) {
       <label class="field"><span>마감일 <i>*</i></span><input class="input soft" name="dueDate" required ${v.dueDate ? `type="date" value="${esc(v.dueDate)}"` : `placeholder="YYYY.MM.DD" onfocus="this.type='date'"`}></label>
       <label class="field" style="margin-bottom:12px"><span>과제 안내문 <small>선택 · 입력하거나 파일을 첨부해 주세요.</small></span>
         <textarea class="input soft" name="guideText" id="guide" placeholder="과제 요구사항, 조사 방향, 교수님 안내 등을 입력할 수 있어요.">${esc(v.guideText || "")}</textarea></label>
-      <label class="attach"><input type="file" id="gFile" accept=".pdf,.txt,.md" hidden>＋ &nbsp;과제 안내문 파일 첨부 <span class="tiny" id="gName"></span></label>
+      <label class="attach"><input type="file" id="gFile" accept=".pdf,.docx,.hwp,.hwpx,.txt,.md" hidden>＋ &nbsp;과제 안내문 파일 첨부 <span class="tiny">PDF · Word · 한글</span> <span class="tiny" id="gName"></span></label>
       <p class="small" style="color:var(--primary-dark);margin-top:16px">입력한 과제 안내문은 AI의 조사 소주제·키워드 추천에 참고돼요.</p>
     </form>`;
 }
@@ -446,11 +459,19 @@ function openAddMaterial(retryOf = null) {
   openLayer(`<div class="modal"><div class="badge">⤒</div><h3>${retryOf ? "캡처로 다시 올리기" : "자료 등록"}</h3>
     <p class="muted small">${retryOf ? "링크로 읽지 못한 자료는 화면 캡처나 PDF로 올려 주세요." : "링크를 붙여넣거나 파일을 골라 주세요."}</p>
     ${retryOf ? "" : `<textarea class="input soft" id="amText" placeholder="https:// 링크 또는 텍스트" style="margin-top:20px;min-height:84px"></textarea>`}
-    <label class="attach" style="margin-top:12px"><input type="file" id="amFile" multiple accept="image/*,.pdf" hidden>＋ &nbsp;PDF · 이미지 파일 첨부 <span class="tiny" id="amName"></span></label>
+    <label class="attach" style="margin-top:12px"><input type="file" id="amFile" multiple accept="image/*,.pdf" hidden>＋ &nbsp;PDF · 이미지 파일 첨부</label>
+    <p class="tiny" style="margin-top:6px;text-align:left">이미지 여러 장을 골라 한 자료로 묶을 수 있어요. 여러 번 눌러 더 추가해도 돼요.</p>
+    <div class="file-list" id="amList"></div>
     <div class="row" style="margin-top:20px"><button class="btn grow" id="amGo">등록하기</button><button class="btn ghost" data-x>닫기</button></div></div>`);
-  $("#amFile").onchange = (e) => ($("#amName").textContent = [...e.target.files].map((f) => f.name).join(", "));
+  const picked = [];
+  const drawList = () => {
+    $("#amList").innerHTML = picked.map((f, i) => `<div class="file-chip">${f.type.startsWith("image/") ? `<img src="${URL.createObjectURL(f)}">` : `<span class="pdf-ico">PDF</span>`}
+      <span class="grow">${esc(f.name)}</span><button data-rmf="${i}" title="빼기">×</button></div>`).join("");
+    $$("[data-rmf]").forEach((b) => (b.onclick = () => { picked.splice(+b.dataset.rmf, 1); drawList(); }));
+  };
+  $("#amFile").onchange = (e) => { picked.push(...e.target.files); e.target.value = ""; drawList(); };
   $("#amGo").onclick = () => {
-    const files = [...$("#amFile").files];
+    const files = [...picked];
     if (files.length) return submitMaterial({ inputType: guessType(files), files, retryOf });
     const t = ($("#amText")?.value || "").trim(); if (!t) return toast("링크나 파일을 넣어 주세요");
     submitMaterial(t.startsWith("http") ? { inputType: "link", url: t } : { inputType: "memo", memoText: t });
@@ -599,9 +620,9 @@ async function pageMaterials(main, { query }) {
     <div class="board">${cols.map((c) => `<div class="col">
       <div class="col-head"><b>${esc(c.title)}</b><span class="pill sm">${c.items.length}건</span></div>
       ${c.items.filter(match).map((m) => `<div class="mcard" data-m="${m.id}">
-        <h4><span>${esc(m.title)}</span>${m.status === "읽기실패" ? '<span class="tag" style="background:var(--bad-soft);color:var(--bad)">실패</span>' : typeTag(m.inputType)}</h4>
+        <h4><span>${esc(m.title)}</span>${m.status === "읽기실패" ? '<span class="tag" style="background:var(--bad-soft);color:var(--bad)">실패</span>' : typeTag(m)}</h4>
         <div class="meta"><div>${esc(m.publisher || "출처 미상")} · ${fmtDot(m.publishedAt)}</div>
-          <div class="row between" style="margin-top:4px"><span>등록 ${esc(m.addedBy)}</span><span class="link tiny-link">상세 보기 ›</span></div></div></div>`).join("")}
+          <div class="row between" style="margin-top:8px"><span class="avatar sm" title="등록 ${esc(m.addedBy)}">${initial(m.addedBy)}</span><span class="link tiny-link">상세 보기 ›</span></div></div></div>`).join("")}
     </div>`).join("")}</div>
     <p class="tiny" style="margin-top:20px">자료 상세에서 AI 요약·소주제 분류를 확인하고 팀원의 생각을 남길 수 있어요.</p>`;
   $("#q").oninput = (e) => { boxSearch = e.target.value; const pos = e.target.selectionStart; pageMaterials(main, { query: new URLSearchParams() }).then(() => { const i = $("#q"); i.focus(); i.setSelectionRange(pos, pos); }); };
@@ -618,15 +639,22 @@ async function openMaterial(id, editing = false) {
   const m = await api("GET", `/materials/${id}`);
   const mine = m.notes.find((n) => n.isMine);
   const shown = m.notes.filter((n) => n.note);
-  openLayer(`<div class="panel-head"><div class="row" style="gap:8px">${typeTag(m.inputType)}
-      <label class="ai-sel">AI 분류 · <select id="mvSub"><option value="">미분류</option>${DASH.subtopics.map((s) => `<option value="${s.id}" ${m.subtopic?.id === s.id ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></label></div>
+  openLayer(`<div class="panel-head"><div class="row" style="gap:8px">${typeTag(m)}
+      <label class="ai-sel"><span id="subLbl">${m.subtopicByTeam ? "소주제" : "AI 분류"}</span> · <select id="mvSub"><option value="">미분류</option>${DASH.subtopics.map((s) => `<option value="${s.id}" ${m.subtopic?.id === s.id ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></label></div>
       <button class="close" data-x>✕</button></div>
     <div class="panel-body">
       <h2 style="font-size:22px;font-weight:800;line-height:1.35">${esc(m.title)}</h2>
       <div class="grid3" style="margin:40px 0 20px;gap:10px"><div><p class="tiny">출처</p><p class="small" style="margin-top:8px">${esc(m.publisher || "출처 미상")}</p></div>
         <div><p class="tiny">발행일</p><p class="small" style="margin-top:8px">${fmtSpace(m.publishedAt)}</p></div>
         <div><p class="tiny">등록자</p><div class="row" style="gap:8px;margin-top:2px"><span class="avatar">${initial(m.addedBy)}</span><span class="small">${esc(m.addedBy)}</span></div></div></div>
-      ${m.url ? `<a class="btn ghost" href="${esc(m.url)}" target="_blank" rel="noopener" style="width:150px">↗ &nbsp;원문 보기</a>` : ""}
+      ${(() => {
+        const imgs = (m.files || []).filter((f) => f.mime.startsWith("image/"));
+        const pdf = (m.files || []).find((f) => f.mime === "application/pdf");
+        const link = m.url || pdf?.url;
+        return (imgs.length ? `<div class="gallery">${imgs.map((f) => `<a href="${f.url}" target="_blank" rel="noopener" title="크게 보기"><img src="${f.url}" alt="${esc(f.name)}" loading="lazy"></a>`).join("")}</div>
+            <p class="tiny" style="margin:8px 0 14px">이미지 ${imgs.length}장 · 누르면 크게 볼 수 있어요</p>` : "")
+          + (link ? `<a class="btn ghost" href="${esc(link)}" target="_blank" rel="noopener" style="width:150px">↗ &nbsp;원문 보기</a>` : "");
+      })()}
       <hr style="border:0;border-top:1px solid var(--border);margin:22px 0">
       <div class="summary-box"><div class="row between"><h4>✦ AI 요약</h4><span class="tiny">AI 정리</span></div>
         <p class="small" style="line-height:1.7">${esc(m.summary.join(" "))}</p>
@@ -650,6 +678,7 @@ async function openMaterial(id, editing = false) {
   if ($("[data-del]")) $("[data-del]").onclick = async () => { await api("PUT", `/materials/${id}/note`, { note: "" }); openMaterial(id); };
   $("#mvSub").onchange = async (e) => {
     await api("PATCH", `/materials/${id}`, e.target.value ? { subtopicId: e.target.value } : { unsort: true });
+    $("#subLbl").textContent = "소주제";
     toast("소주제를 변경했어요");
   };
 }

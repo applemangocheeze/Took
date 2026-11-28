@@ -8,3 +8,4 @@ pypdf
 youtube-transcript-api
 google-genai
 psycopg[binary]
+olefile

@@ -10,6 +10,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Optional
 
+from sqlalchemy import Column, LargeBinary, inspect, text
 from sqlmodel import Field, Session, SQLModel, create_engine
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///took_data.db")
@@ -108,8 +109,19 @@ class Material(SQLModel, table=True):             # 자료
     cautionFlags: str = ""                       # 오래됨,정보부족,원출처확인
     status: str = "처리중"                         # 처리중 | 완료 | 읽기실패
     isKey: bool = False
+    subtopicEdited: bool = False                 # 팀이 소주제를 직접 바꿨는지 (→ 'AI 분류' 표시 안 함)
     processingSec: float = 0
     createdAt: datetime = Field(default_factory=now)
+
+
+class MaterialFile(SQLModel, table=True):         # 올린 캡처·PDF 원본 (상세에서 보기·새 창 열기)
+    id: str = Field(default_factory=lambda: new_id("f") + secrets.token_hex(6), primary_key=True)
+    materialId: str = Field(foreign_key="material.id", index=True)
+    orderNo: int = 0
+    filename: str = ""
+    mime: str = ""
+    size: int = 0
+    data: bytes = Field(sa_column=Column(LargeBinary))
 
 
 class MaterialNote(SQLModel, table=True):         # 팀원의 생각 + 원문 검토 완료 (자료×사람 1개)
@@ -153,6 +165,30 @@ class OutlineMaterial(SQLModel, table=True):      # 발표 목차 ↔ 자료 (�
 
 def init_db():
     SQLModel.metadata.create_all(engine)
+    add_missing_columns()
+
+
+def add_missing_columns():
+    """이미 만들어진 DB 표에 새로 생긴 칸을 자동으로 추가 (데이터는 그대로)"""
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in SQLModel.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ctype = col.type.compile(dialect=engine.dialect)
+                default = ""
+                if ctype.upper().startswith("BOOL"):
+                    default = " DEFAULT FALSE" if engine.dialect.name != "sqlite" else " DEFAULT 0"
+                elif ctype.upper().startswith(("INT", "FLOAT", "DOUBLE", "REAL")):
+                    default = " DEFAULT 0"
+                elif ctype.upper().startswith(("VARCHAR", "TEXT")):
+                    default = " DEFAULT ''"
+                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ctype}{default}'))
+                print(f"[DB] {table.name}.{col.name} 칸 추가", flush=True)
 
 
 def get_session():
