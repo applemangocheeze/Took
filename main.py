@@ -168,11 +168,16 @@ def suggest_plan(roomId: str, body: SuggestIn = SuggestIn(), s: Session = Depend
         err(503, "ai_busy", "AI가 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
     used = {m.subtopicId for m in s.exec(select(Material).where(Material.roomId == roomId)).all()}
     keep = [x for x in subtopics_of(s, roomId) if not x.aiSuggested or x.id in used]   # 팀이 쓴 것·자료 있는 것은 유지
-    for x in subtopics_of(s, roomId):
-        if x not in keep:
-            for a in s.exec(select(SubtopicAssignee).where(SubtopicAssignee.subtopicId == x.id)).all():
-                s.delete(a)
-            s.delete(x)
+    drop = [x for x in subtopics_of(s, roomId) if x not in keep]
+    for x in drop:
+        for a in s.exec(select(SubtopicAssignee).where(SubtopicAssignee.subtopicId == x.id)).all():
+            s.delete(a)
+        for c in s.exec(select(CheckIssue).where(CheckIssue.subtopicId == x.id)).all():
+            s.delete(c)
+    s.flush()
+    for x in drop:
+        s.delete(x)
+    s.flush()
     have = {x.title for x in keep}
     n = len(keep)
     for it in plan.get("subtopics", []):
@@ -227,6 +232,7 @@ def set_subtopics(roomId: str, body: SubtopicsIn, s: Session = Depends(get_sessi
             s.delete(a)
         for c in s.exec(select(CheckIssue).where(CheckIssue.subtopicId == st.id)).all():
             s.delete(c)
+        s.flush()                                # 자식(자료·담당·점검)을 먼저 정리한 뒤 소주제 삭제
         s.delete(st)
     if body.confirm:
         room.planConfirmed = True
@@ -808,9 +814,12 @@ class OutlineIn(BaseModel):
 @app.put("/rooms/{roomId}/outline", summary="⑤ 발표 목차 저장 (목차마다 쓸 자료 연결)")
 def put_outline(roomId: str, body: OutlineIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
     room_member(s, roomId, x_member_id)
-    for o in s.exec(select(OutlineItem).where(OutlineItem.roomId == roomId)).all():
+    olds = s.exec(select(OutlineItem).where(OutlineItem.roomId == roomId)).all()
+    for o in olds:                               # 연결(자식)을 먼저 지우고 → 목차(부모)를 지움
         for link in s.exec(select(OutlineMaterial).where(OutlineMaterial.outlineItemId == o.id)).all():
             s.delete(link)
+    s.flush()
+    for o in olds:
         s.delete(o)
     s.flush()
     for i, it in enumerate(body.items, 1):

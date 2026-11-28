@@ -11,3 +11,13 @@ services:
         value: 3.11.9
       - key: GEMINI_API_KEY
         sync: false          # 키는 Render 화면에서 직접 입력 (코드에 절대 안 넣음)
+      - key: DATABASE_URL    # 아래 DB 주소를 자동으로 연결 → 서버를 다시 켜도 데이터 유지
+        fromDatabase:
+          name: took-db
+          property: connectionString
+
+databases:
+  - name: took-db
+    plan: free               # 무료 PostgreSQL (만든 날부터 30일)
+    databaseName: took
+    user: took

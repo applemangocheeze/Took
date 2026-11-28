@@ -14,7 +14,7 @@
 - 화면: http://127.0.0.1:8000  (자동으로 /app 으로 이동)
 - API 문서: http://127.0.0.1:8000/docs
 - 키 없이 흐름만 보려면 `export GEMINI_API_KEY` 대신 `export TOOK_FAKE_AI=1`
-- 데이터: 이 폴더의 `took_data.db` (지우면 초기화, 데모 방은 서버 켤 때 다시 생김)
+- 데이터: 이 폴더의 `took_data.db` (지우면 초기화, 데모 방은 서버 켤 때 다시 생김). 배포 서버는 PostgreSQL 사용
 
 ## 폴더 구성
 | 파일 | 하는 일 |
@@ -49,4 +49,5 @@
 3. `GEMINI_API_KEY` 칸에 키 입력 → Apply
 4. 몇 분 뒤 `https://took-xxxx.onrender.com` 링크로 접속
 - 무료 서버는 15분 쓰지 않으면 잠들어서 첫 접속이 30~60초 걸림 → 발표·촬영 직전에 한 번 열어 두기
-- 서버가 다시 켜지면 DB가 초기화되고 데모 방은 새로 만들어짐
+- 데이터는 Render 무료 PostgreSQL(`took-db`)에 저장 → 서버를 다시 켜도 남음 (무료 DB는 만든 날부터 30일)
+- 내 컴퓨터에서 실행할 땐 `DATABASE_URL`이 없으면 이 폴더의 `took_data.db`(SQLite)를 씀

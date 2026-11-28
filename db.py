@@ -1,6 +1,6 @@
 """Took 데이터베이스 (ERD v4 · 크리틱 반영)
 - 기본은 이 폴더의 took_data.db 파일(SQLite) → 설치 없이 바로 실행
-- Supabase(PostgreSQL)로 옮길 때는 환경변수 DATABASE_URL만 바꾸면 됨
+- 배포(Render)에서는 DATABASE_URL로 PostgreSQL을 씀 → 서버를 다시 켜도 데이터가 남음
 - 예전 took.db(ERD v2)는 표 구조가 달라서 건드리지 않고 새 파일을 씀
 """
 import json
@@ -13,7 +13,13 @@ from typing import Optional
 from sqlmodel import Field, Session, SQLModel, create_engine
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///took_data.db")
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {})
+for _p in ("postgres://", "postgresql://"):               # Render·Supabase 주소 → psycopg(3) 드라이버로
+    if DATABASE_URL.startswith(_p):
+        DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len(_p):]
+if DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+else:                                                    # PostgreSQL: 서버를 다시 켜도 데이터가 남음
+    engine = create_engine(DATABASE_URL, pool_pre_ping=True, pool_recycle=300)
 
 
 def new_id(prefix: str) -> str:
