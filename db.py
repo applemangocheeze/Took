@@ -111,6 +111,7 @@ class Material(SQLModel, table=True):             # 자료
     isKey: bool = False
     subtopicEdited: bool = False                 # 팀이 소주제를 직접 바꿨는지 (→ 'AI 분류' 표시 안 함)
     processingSec: float = 0
+    boardOrder: Optional[int] = None             # 자료함에서 끌어서 정한 순서 (비어 있으면 최신순으로 맨 위)
     createdAt: datetime = Field(default_factory=now)
 
 

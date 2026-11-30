@@ -190,6 +190,40 @@ def html_unescape(t):
     return _h.unescape(t)
 
 
+NAVER_PRESS = re.compile(r'(?:media_end_head_top_logo[^>]*>\s*<img[^>]+(?:alt|title)=["\']([^"\']+)|og:article:author["\'][^>]+content=["\']([^"\'|]+))', re.I)
+
+
+def _strip_tags(h):
+    h = re.sub(r"(?is)<(script|style|figure|figcaption|em class=\"img_desc\")[^>]*>.*?</\1>", " ", h)
+    h = re.sub(r"(?i)<br\s*/?>|</p>|</div>", "\n", h)
+    return re.sub(r"[ \t]+", " ", html_unescape(re.sub(r"<[^>]+>", " ", h))).strip()
+
+
+def _body_fallback(html):
+    """trafilatura가 못 읽는 페이지: 네이버 뉴스(#dic_area)·<article>·본문 칸·문단 모음 순서로"""
+    for pat in (r'<article[^>]+id=["\']dic_area["\'][^>]*>(.*?)</article>', r'<div[^>]+id=["\'](?:dic_area|newsct_article|articleBodyContents|articeBody|article_body|articleBody)["\'][^>]*>(.*?)</div>\s*</div>',
+                r'<article[^>]*>(.*?)</article>'):
+        m = re.search(pat, html, re.S | re.I)
+        if m:
+            t = _strip_tags(m.group(1))
+            if len(t) >= MIN_TEXT:
+                return t
+    ps = [_strip_tags(x) for x in re.findall(r"<p[^>]*>(.*?)</p>", html, re.S | re.I)]
+    t = "\n".join(x for x in ps if len(x) > 30)
+    return t if len(t) >= MIN_TEXT else ""
+
+
+def _publisher(html, url=""):
+    m = NAVER_PRESS.search(html) if "naver.com" in url else None
+    if m:
+        return (m.group(1) or m.group(2) or "").strip()
+    for name in ("og:site_name", "article:publisher", "twitter:site", "author"):
+        v = _meta(html, name)
+        if v and not v.startswith("http"):
+            return v.split("|")[0].lstrip("@").strip()
+    return ""
+
+
 def extract_url(url):
     info = {"title": "", "text": "", "method": "웹페이지", "error": "", "pdf_bytes": None, "youtube": None,
             "publishedAt": None, "publisher": ""}
@@ -230,8 +264,10 @@ def extract_url(url):
         t = re.search(r"<title>(.*?)</title>", html, re.S | re.I)
         info["title"] = _meta(html, "og:title") or (t.group(1).strip() if t else "")
         info["text"] = trafilatura.extract(html, include_comments=False, include_tables=False) or ""
+        if len(info["text"]) < MIN_TEXT:                 # 네이버 뉴스 등: 본문 칸을 직접 읽기
+            info["text"] = _body_fallback(html) or info["text"]
         info["publishedAt"] = page_date(html, fetch_url)
-        info["publisher"] = _meta(html, "og:site_name") or ""
+        info["publisher"] = _publisher(html, fetch_url)
         if r.status_code >= 400:
             info["error"] = f"HTTP {r.status_code}"
     except Exception as e:
@@ -414,6 +450,33 @@ def draft_key_message(topic, materials, notes):
 팀원 의견:
 {nts}"""])
     return (data.get("message") or "").strip()
+
+
+# ── ⑤ 발표 목차 제안 ───────────────────────────────────
+def suggest_outline(topic, key_message, subtopics, materials):
+    """→ [{"title","description","materialIds"}] 4~6개. 팀이 고쳐서 쓰는 출발점."""
+    valid = {m["id"] for m in materials}
+    if FAKE or not materials:
+        base = ["도입: 왜 이 주제인가"] + [f"{t}" for t in subtopics[:4]] + ["정리: 우리 팀의 주장"]
+        return [{"title": t, "description": "", "materialIds": [m["id"] for m in materials if m.get("subtopic") == t][:3]} for t in base]
+    body = "\n".join(f"[{m['id']}] ({m['subtopic'] or '미분류'}) {m['title']} — {m['summary'].replace(chr(10), ' / ')}" for m in materials[:40])
+    data, _ = ask_json([f"""너는 대학생 발표 팀플 도우미다. 발표 주제는 "{topic}"이다.
+팀의 핵심 메시지: "{key_message or '(아직 없음)'}"
+조사 소주제: {', '.join(subtopics) or '(없음)'}
+팀이 모은 자료를 보고 발표 목차 '초안'을 4~6개 제안하라. 팀이 고쳐서 쓸 출발점이다.
+- 도입 → 본론(근거) → 정리 흐름. 핵심 메시지가 있으면 그 주장을 뒷받침하는 순서로.
+- title: 18자 이내, description: 이 목차에서 말할 내용 한 줄(40자 이내)
+- materialIds: 이 목차에 쓸 자료 id (아래 대괄호 값 그대로, 0~4개). 자료에 없는 내용을 지어내지 마라.
+형식: {{"items": [{{"title": "...", "description": "...", "materialIds": []}}]}}
+자료:
+{body}"""])
+    items = data.get("items") or next((v for v in data.values() if isinstance(v, list)), [])
+    out = []
+    for x in items[:7]:
+        if isinstance(x, dict) and x.get("title"):
+            out.append({"title": str(x["title"])[:40], "description": str(x.get("description") or "")[:80],
+                        "materialIds": [i for i in (x.get("materialIds") or []) if i in valid][:6]})
+    return out
 
 
 def health():

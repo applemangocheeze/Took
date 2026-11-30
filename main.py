@@ -15,6 +15,7 @@
 import asyncio
 import json
 import os
+import threading
 import time
 from datetime import date, datetime, timezone
 from typing import Dict, List, Optional, Set
@@ -92,6 +93,32 @@ async def _startup():
     init_db()
     seed.seed_demo()
     hub.loop = asyncio.get_running_loop()
+    if not ai.FAKE:
+        threading.Thread(target=backfill_dates, daemon=True).start()
+
+
+def backfill_dates():
+    """발행일·발행처를 못 찾은 예전 링크 자료를 다시 찾아 채움 (AI 안 씀, 페이지만 다시 읽음)"""
+    from db import engine
+    try:
+        with Session(engine) as s:
+            todo = s.exec(select(Material).where(Material.inputType == "link", Material.status == "완료",
+                                                 Material.publishedAt == None).limit(200)).all()  # noqa: E711
+            rooms, filled = set(), 0
+            for m in todo:
+                if not m.url:
+                    continue
+                info = ai.extract_url(m.url)
+                if info.get("publishedAt"):
+                    m.publishedAt = info["publishedAt"]
+                    if info.get("publisher") and not m.publisher:
+                        m.publisher = info["publisher"]
+                    s.add(m); s.commit(); rooms.add(m.roomId); filled += 1
+            for r in rooms:
+                hub.notify(r, "materials")
+            print(f"[날짜 채우기] 날짜 없는 링크 {len(todo)}건 중 {filled}건 채움", flush=True)
+    except Exception as e:
+        print("[날짜 채우기 오류]", type(e).__name__, e, flush=True)
 
 
 @app.websocket("/ws/rooms/{roomId}")
@@ -485,6 +512,9 @@ async def add_material(roomId: str, request: Request, x_member_id: str = Header(
             err(400, "url_required", "링크를 넣어주세요")
         info = await run_in_threadpool(ai.extract_url, url)
         text, title = info["text"], info["title"]
+        if info.get("pdf_bytes") and not uploads:          # PDF 링크 → 원본도 저장해 상세에서 바로 보기
+            name = url.split("?")[0].rstrip("/").split("/")[-1] or "document.pdf"
+            uploads = [(name if name.lower().endswith(".pdf") else name + ".pdf", "application/pdf", info["pdf_bytes"])]
         if len(text) < ai.MIN_TEXT and info.get("pdf_bytes"):
             payload = [(info["pdf_bytes"], "application/pdf")]
         elif len(text) < ai.MIN_TEXT and info.get("youtube"):
@@ -613,8 +643,36 @@ def list_materials(roomId: str, subtopicId: Optional[str] = None, s: Session = D
         q = q.where(Material.subtopicId == None)  # noqa: E711
     elif subtopicId:
         q = q.where(Material.subtopicId == subtopicId)
-    return {"materials": [material_out(s, m, x_member_id, detail=False)
-                          for m in s.exec(q.order_by(Material.createdAt.desc())).all()]}
+    mats = sorted(s.exec(q.order_by(Material.createdAt.desc())).all(),
+                  key=lambda m: -1 if m.boardOrder is None else m.boardOrder)   # 끌어서 정한 순서, 새 자료는 맨 위
+    return {"materials": [material_out(s, m, x_member_id, detail=False) for m in mats]}
+
+
+class BoardOrderIn(BaseModel):
+    subtopicId: Optional[str] = None             # 비우면 미분류 칸
+    ids: List[str]
+
+
+@app.put("/rooms/{roomId}/materials/order", summary="③ 자료함에서 끌어서 순서·소주제 바꾸기 (한 칸의 자료 id를 위에서부터)")
+def board_order(roomId: str, body: BoardOrderIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    if body.subtopicId:
+        st = s.get(Subtopic, body.subtopicId)
+        if not st or st.roomId != roomId:
+            err(400, "bad_subtopic", "소주제를 다시 골라주세요")
+    for i, mid in enumerate(dict.fromkeys(body.ids)):
+        m = s.get(Material, mid)
+        if not m or m.roomId != roomId:
+            continue
+        if m.subtopicId != (body.subtopicId or None):
+            m.subtopicId = body.subtopicId or None
+            m.subtopicEdited = True
+            room.aiEditCount += 1
+        m.boardOrder = i
+        s.add(m)
+    s.add(room); s.commit()
+    hub.notify(roomId, "materials")
+    return {"ok": True}
 
 
 @app.get("/materials/{materialId}", summary="③ 자료 상세 (요약·출처·주의 + 팀원의 생각)")
@@ -628,6 +686,8 @@ class MaterialPatch(BaseModel):
     subtopicId: Optional[str] = None
     unsort: bool = False
     isKey: Optional[bool] = None
+    publishedAt: Optional[str] = None            # 날짜를 못 찾았을 때 팀이 직접 입력 (YYYY-MM-DD, ""면 지움)
+    publisher: Optional[str] = None
 
 
 @app.patch("/materials/{materialId}", summary="③ 소주제 옮기기(=AI 분류 수정) · ⭐ 핵심 자료")
@@ -647,6 +707,10 @@ def patch_material(materialId: str, body: MaterialPatch, s: Session = Depends(ge
         mat.subtopicEdited = True                    # 팀이 직접 바꿈 → 화면에서 'AI 분류' 대신 '소주제'로 표시
     if body.isKey is not None:
         mat.isKey = body.isKey
+    if body.publishedAt is not None:
+        mat.publishedAt = ai._norm_date(body.publishedAt) if body.publishedAt.strip() else None
+    if body.publisher is not None:
+        mat.publisher = body.publisher.strip()[:80]
     s.add(mat); s.commit()
     hub.notify(mat.roomId, "materials", materialId=mat.id)
     return material_out(s, mat, x_member_id)
@@ -916,6 +980,21 @@ class OutlineItemIn(BaseModel):
 
 class OutlineIn(BaseModel):
     items: List[OutlineItemIn]
+
+
+@app.post("/rooms/{roomId}/outline/suggest", summary="⑤ AI 발표 목차 제안 (저장은 안 함 — 팀이 고르고 고쳐서 저장)")
+def outline_suggest(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    mats = s.exec(select(Material).where(Material.roomId == roomId, Material.status == "완료")).all()
+    subs = subtopics_of(s, roomId)
+    names = {x.id: x.title for x in subs}
+    try:
+        items = ai.suggest_outline(room.topic or room.title, room.keyMessage or room.keyMessageDraft or "",
+                                   [x.title for x in subs],
+                                   [{"id": m.id, "title": m.title, "summary": m.summary, "subtopic": names.get(m.subtopicId, "")} for m in mats])
+    except Exception:
+        err(503, "ai_busy", "AI가 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
+    return {"items": items}
 
 
 @app.put("/rooms/{roomId}/outline", summary="⑤ 발표 목차 저장 (목차마다 쓸 자료 연결)")

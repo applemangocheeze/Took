@@ -321,3 +321,32 @@ body.side-closed .me { justify-content: center; }
 .file-chip img { width: 36px; height: 36px; object-fit: cover; border-radius: 6px; }
 .file-chip button { color: var(--text-3); font-size: 16px; }
 .pdf-ico { width: 36px; height: 36px; border-radius: 6px; background: var(--bad-soft); color: var(--bad); font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+
+/* ── 11/30 피드백 ── */
+.main { max-width: 1680px; }
+.side-toggle { display: inline-flex; align-items: center; justify-content: center; }
+.side-toggle svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* 대시보드: 내 담당 조사 */
+.my-task { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 20px; }
+.my-task > b { font-size: 14px; margin-right: 4px; }
+.task-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.task-chip { display: inline-flex; align-items: center; height: 32px; padding: 0 14px; border-radius: 10px;
+  background: var(--primary-soft); color: var(--primary-dark); font-weight: 700; font-size: 13px; }
+/* 자료함: 끌어서 옮기기 */
+.col { display: flex; flex-direction: column; transition: box-shadow .15s, background .15s; }
+.col-list { flex: 1; min-height: 80px; }
+.col.drop-on { box-shadow: 0 0 0 2px var(--primary) inset, var(--shadow); background: #FFFBF9; }
+.col.empty-col { display: none; }
+body.board-drag .col.empty-col { display: flex; }
+.mcard[draggable="true"] { cursor: grab; }
+.mcard.dragging { opacity: .35; }
+.drop-mark { height: 4px; border-radius: 2px; background: var(--primary); margin: 2px 4px 10px; }
+/* 자료 상세 */
+.pdf-view { width: 100%; height: 520px; border: 1px solid var(--border); border-radius: 12px; background: var(--field); display: block; }
+.lost-file { background: var(--field); border-radius: 12px; padding: 14px 16px; font-size: 13px; color: var(--text-2); }
+.date-edit { margin-top: 8px; color: var(--text); text-align: left; padding: 0; }
+.date-edit:hover { color: var(--primary-dark); }
+/* 발표 구성: AI 목차 제안 */
+.sug-list { max-height: 52vh; overflow: auto; }
+.sug-item { display: flex; align-items: center; gap: 12px; padding: 12px 4px; border-bottom: 1px solid var(--border); }
+.sug-item .num { color: var(--primary); font-weight: 800; width: 28px; }

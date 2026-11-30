@@ -136,13 +136,14 @@ const ICON = {
 };
 const collapsed = () => localStorage.getItem("took_side") === "closed";
 function applySide() { document.body.classList.toggle("side-closed", collapsed()); }
+const PANEL_ICO = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 4v16"/></svg>';
 function sideToggle() {
-  return `<button class="side-toggle" id="sideT" title="${collapsed() ? "사이드바 열기" : "사이드바 접기"}">${collapsed() ? "»" : "«"}</button>`;
+  return `<button class="side-toggle" id="sideT" title="${collapsed() ? "사이드바 열기" : "사이드바 접기"}">${PANEL_ICO}</button>`;
 }
 function bindSideToggle() {
   applySide();
   const b = $("#sideT"); if (!b) return;
-  b.onclick = () => { localStorage.setItem("took_side", collapsed() ? "open" : "closed"); applySide(); b.textContent = collapsed() ? "»" : "«"; b.title = collapsed() ? "사이드바 열기" : "사이드바 접기"; };
+  b.onclick = () => { localStorage.setItem("took_side", collapsed() ? "open" : "closed"); applySide(); b.title = collapsed() ? "사이드바 열기" : "사이드바 접기"; };
 }
 function renderSidebar(active) {
   const sb = $("#sidebar");
@@ -410,7 +411,7 @@ function stepper(stage) {
 }
 async function pageDashboard(main) {
   const d = DASH, st = d.stage;
-  const task = d.myTasks[0];
+  const tasks = d.myTasks;
   main.innerHTML = `${roomHead()}
     <div class="card"><h3 style="font-size:15px">프로젝트 진행 현황</h3>${stepper(st)}</div>
     ${st === 1 ? `<div class="card row between" style="margin-top:20px"><div><h3 style="font-size:16px">먼저 조사 계획을 설정해 주세요</h3>
@@ -420,10 +421,10 @@ async function pageDashboard(main) {
         <h3 style="font-size:16px;margin-top:22px">링크를 붙여넣거나 파일을 끌어다 놓으세요</h3>
         <p class="small muted" style="margin-top:14px">URL · PDF · 이미지 · 텍스트</p></div>
       <div class="grid2" style="margin-top:22px">
-        <div class="card"><h3 style="font-size:15px;margin-bottom:16px">내 담당 조사 · 미완료 작업</h3>
-          ${task ? `<b class="small" style="font-size:14px">${esc(task.title)}</b>
-            <p class="tiny" style="margin:8px 0 14px;color:var(--text-2)">담당 ${esc(task.assignees.join(" · "))} &nbsp;&nbsp; 등록 자료 ${task.materialCount}건 · ${esc(task.status)}</p>`
-            : `<p class="small muted" style="margin-bottom:14px">아직 맡은 소주제가 없어요.</p>`}
+        <div class="card"><h3 style="font-size:15px;margin-bottom:18px">내 담당 조사</h3>
+          <div class="my-task"><span class="avatar">${initial(d.me.displayName)}</span><b>${esc(d.me.displayName)}</b>
+            ${tasks.length ? `<div class="task-chips">${tasks.map((t) => `<span class="task-chip">${esc(t.title)}</span>`).join("")}</div>`
+              : `<span class="small muted">아직 맡은 소주제가 없어요</span>`}</div>
           <a class="link" href="#/r/${ROOM}/roles">담당 항목 보기 →</a></div>
         <div class="card"><h3 style="font-size:15px;margin-bottom:28px">자료함 바로가기</h3>
           <p class="small muted" style="margin-bottom:14px">등록한 자료를 소주제별로 확인하고 정리하세요.</p>
@@ -608,32 +609,76 @@ async function pageRoles(main) {
 let boxSearch = "";
 async function pageMaterials(main, { query }) {
   const { materials } = await api("GET", `/rooms/${ROOM}/materials`);
-  const cols = DASH.subtopics.map((s) => ({ title: s.title, items: materials.filter((m) => m.subtopic?.id === s.id) }));
+  const cols = DASH.subtopics.map((s) => ({ id: s.id, title: s.title, items: materials.filter((m) => m.subtopic?.id === s.id) }));
   const loose = materials.filter((m) => !m.subtopic);
-  if (loose.length) cols.push({ title: "미분류", items: loose });
-  const q = boxSearch.toLowerCase();
-  const match = (m) => !q || [m.title, m.publisher, m.sourceType, m.addedBy].join(" ").toLowerCase().includes(q);
+  cols.push({ id: "", title: "미분류", items: loose });
+  const hay = (m) => [m.title, m.publisher, m.sourceType, m.addedBy, kindOf(m), m.publishedAt].join(" ").toLowerCase();
   main.innerHTML = `
     <h1 class="title"><em>자료함</em></h1><p class="sub">등록한 자료를 소주제별로 확인하고 정리해요.</p>
-    <div class="row" style="margin:26px 0 22px"><input class="input soft" id="q" placeholder="⌕  자료 제목·내용·출처 검색" value="${esc(boxSearch)}" style="width:490px">
+    <div class="row" style="margin:26px 0 22px"><input class="input soft" id="q" placeholder="⌕  자료 제목·출처·등록자 검색" value="${esc(boxSearch)}" style="width:490px" autocomplete="off">
       <span class="grow"></span><button class="btn" id="addM" style="width:216px">＋ &nbsp;자료 등록</button></div>
-    <div class="board">${cols.map((c) => `<div class="col">
-      <div class="col-head"><b>${esc(c.title)}</b><span class="pill sm">${c.items.length}건</span></div>
-      ${c.items.filter(match).map((m) => `<div class="mcard" data-m="${m.id}">
+    <div class="board">${cols.map((c) => `<div class="col ${c.id ? "" : "loose"} ${!c.id && !c.items.length ? "empty-col" : ""}" data-sub="${c.id}">
+      <div class="col-head"><b>${esc(c.title)}</b><span class="pill sm" data-cnt>${c.items.length}건</span></div>
+      <div class="col-list">${c.items.map((m) => `<div class="mcard" data-m="${m.id}" data-hay="${esc(hay(m))}" draggable="true">
         <h4><span>${esc(m.title)}</span>${m.status === "읽기실패" ? '<span class="tag" style="background:var(--bad-soft);color:var(--bad)">실패</span>' : typeTag(m)}</h4>
         <div class="meta"><div>${esc(m.publisher || "출처 미상")} · ${fmtDot(m.publishedAt)}</div>
-          <div class="row between" style="margin-top:8px"><span class="avatar sm" title="등록 ${esc(m.addedBy)}">${initial(m.addedBy)}</span><span class="link tiny-link">상세 보기 ›</span></div></div></div>`).join("")}
+          <div class="row between" style="margin-top:8px"><span class="avatar sm" title="등록 ${esc(m.addedBy)}">${initial(m.addedBy)}</span><span class="link tiny-link">상세 보기 ›</span></div></div></div>`).join("")}</div>
     </div>`).join("")}</div>
-    <p class="tiny" style="margin-top:20px">자료 상세에서 AI 요약·소주제 분류를 확인하고 팀원의 생각을 남길 수 있어요.</p>`;
-  $("#q").oninput = (e) => { boxSearch = e.target.value; const pos = e.target.selectionStart; pageMaterials(main, { query: new URLSearchParams() }).then(() => { const i = $("#q"); i.focus(); i.setSelectionRange(pos, pos); }); };
+    <p class="tiny" style="margin-top:20px">자료 카드를 끌어서 순서를 바꾸거나 다른 소주제로 옮길 수 있어요. 자료 상세에서 AI 요약을 확인하고 팀원의 생각을 남겨 보세요.</p>`;
+  // 검색: 화면을 다시 그리지 않고 카드만 숨김 (한글 입력이 끊기지 않게)
+  const filter = () => {
+    const q = boxSearch.trim().toLowerCase();
+    $$(".mcard").forEach((el) => el.classList.toggle("hidden", !!q && !el.dataset.hay.includes(q)));
+  };
+  $("#q").oninput = (e) => { boxSearch = e.target.value; filter(); };
+  filter();
   $("#addM").onclick = () => openAddMaterial();
   $$(".mcard").forEach((el) => (el.onclick = () => {
+    if (el._dragged) return;
     const m = materials.find((x) => x.id === el.dataset.m);
     if (m.status === "읽기실패") return openAddMaterial(m.id);
     openMaterial(m.id);
   }));
+  bindBoardDrag();
   const open = query.get("m");
   if (open) { history.replaceState(null, "", `#/r/${ROOM}/materials`); openMaterial(open); }
+}
+// 자료 카드 끌어서 옮기기 (노션 보드처럼): 같은 칸 순서 바꾸기 + 다른 소주제 칸으로 옮기기
+function bindBoardDrag() {
+  let drag = null, from = null;
+  const mark = $("#dropMark") || Object.assign(document.createElement("div"), { id: "dropMark", className: "drop-mark" });
+  const after = (list, y) => [...list.querySelectorAll(".mcard:not(.dragging):not(.hidden)")]
+    .find((c) => { const r = c.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+  $$(".mcard").forEach((c) => {
+    c.ondragstart = (e) => {
+      drag = c; from = c.closest(".col"); c.classList.add("dragging"); c._dragged = false; document.body.classList.add("board-drag");
+      e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/took-card", c.dataset.m);
+    };
+    c.ondragend = () => { c.classList.remove("dragging"); document.body.classList.remove("board-drag"); mark.remove(); $$(".col.drop-on").forEach((x) => x.classList.remove("drop-on")); setTimeout(() => (c._dragged = false), 0); drag = null; };
+  });
+  $$(".board .col").forEach((col) => {
+    const list = $(".col-list", col);
+    col.ondragover = (e) => {
+      if (!drag) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = "move";
+      $$(".col.drop-on").forEach((x) => x !== col && x.classList.remove("drop-on")); col.classList.add("drop-on");
+      const ref = after(list, e.clientY);
+      if (ref) list.insertBefore(mark, ref); else list.appendChild(mark);
+    };
+    col.ondrop = async (e) => {
+      if (!drag) return;
+      e.preventDefault();
+      drag._dragged = true;
+      list.insertBefore(drag, mark); mark.remove(); col.classList.remove("drop-on");
+      const cols = from === col ? [col] : [from, col];
+      cols.forEach((x) => ($("[data-cnt]", x).textContent = `${$$(".mcard", x).length}건`));
+      try {
+        for (const x of cols)
+          await api("PUT", `/rooms/${ROOM}/materials/order`, { subtopicId: x.dataset.sub || null, ids: $$(".mcard", x).map((m) => m.dataset.m) });
+        if (from !== col) toast(`'${$(".col-head b", col).textContent}'(으)로 옮겼어요`);
+      } catch (err) { toast(err.message); route(true); }
+    };
+  });
 }
 async function openMaterial(id, editing = false) {
   const m = await api("GET", `/materials/${id}`);
@@ -645,15 +690,19 @@ async function openMaterial(id, editing = false) {
     <div class="panel-body">
       <h2 style="font-size:22px;font-weight:800;line-height:1.35">${esc(m.title)}</h2>
       <div class="grid3" style="margin:40px 0 20px;gap:10px"><div><p class="tiny">출처</p><p class="small" style="margin-top:8px">${esc(m.publisher || "출처 미상")}</p></div>
-        <div><p class="tiny">발행일</p><p class="small" style="margin-top:8px">${fmtSpace(m.publishedAt)}</p></div>
+        <div><p class="tiny">발행일</p><button class="small date-edit" id="pubBtn" title="날짜 직접 입력">${m.publishedAt ? fmtSpace(m.publishedAt) : "날짜 없음 · 입력"} ✎</button>
+          <input type="date" class="input soft hidden" id="pubIn" value="${esc(m.publishedAt || "")}" style="height:34px;margin-top:4px;padding:0 8px"></div>
         <div><p class="tiny">등록자</p><div class="row" style="gap:8px;margin-top:2px"><span class="avatar">${initial(m.addedBy)}</span><span class="small">${esc(m.addedBy)}</span></div></div></div>
       ${(() => {
         const imgs = (m.files || []).filter((f) => f.mime.startsWith("image/"));
         const pdf = (m.files || []).find((f) => f.mime === "application/pdf");
         const link = m.url || pdf?.url;
-        return (imgs.length ? `<div class="gallery">${imgs.map((f) => `<a href="${f.url}" target="_blank" rel="noopener" title="크게 보기"><img src="${f.url}" alt="${esc(f.name)}" loading="lazy"></a>`).join("")}</div>
+        const lost = ["capture", "pdf"].includes(m.inputType) && !(m.files || []).length;
+        return (imgs.length ? `<div class="gallery ${imgs.length === 1 ? "one" : ""}">${imgs.map((f) => `<a href="${f.url}" target="_blank" rel="noopener" title="크게 보기"><img src="${f.url}" alt="${esc(f.name)}"></a>`).join("")}</div>
             <p class="tiny" style="margin:8px 0 14px">이미지 ${imgs.length}장 · 누르면 크게 볼 수 있어요</p>` : "")
-          + (link ? `<a class="btn ghost" href="${esc(link)}" target="_blank" rel="noopener" style="width:150px">↗ &nbsp;원문 보기</a>` : "");
+          + (pdf ? `<iframe class="pdf-view" src="${pdf.url}#view=FitH" title="${esc(pdf.name)}"></iframe>` : "")
+          + (lost ? `<div class="lost-file">원본 파일이 저장되기 전에 올린 자료라 미리보기가 없어요. <button class="link" id="reup">파일 다시 올리기 →</button></div>` : "")
+          + (link ? `<a class="btn ghost" href="${esc(link)}" target="_blank" rel="noopener" style="width:150px;margin-top:12px">↗ &nbsp;${pdf && !m.url ? "새 창에서 보기" : "원문 보기"}</a>` : "");
       })()}
       <hr style="border:0;border-top:1px solid var(--border);margin:22px 0">
       <div class="summary-box"><div class="row between"><h4>✦ AI 요약</h4><span class="tiny">AI 정리</span></div>
@@ -670,6 +719,12 @@ async function openMaterial(id, editing = false) {
         <p class="small" style="margin:12px 0 0 38px">${esc(n.note)}</p></div>`).join("")}
     </div>`, { panel: true, onClose: () => route(true) });
   $("#myNote").oninput = (e) => ($("#cnt").textContent = `${e.target.value.length}/300`);
+  if ($("#reup")) $("#reup").onclick = () => openAddMaterial(id);
+  $("#pubBtn").onclick = () => { $("#pubBtn").classList.add("hidden"); const i = $("#pubIn"); i.classList.remove("hidden"); i.focus(); i.showPicker?.(); };
+  $("#pubIn").onchange = async (e) => {
+    await api("PATCH", `/materials/${id}`, { publishedAt: e.target.value || "" });
+    toast("발행일을 저장했어요"); openMaterial(id);
+  };
   $("#saveNote").onclick = async () => {
     const v = $("#myNote").value.trim(); if (!v) return toast("의견을 적어 주세요");
     await api("PUT", `/materials/${id}/note`, { note: v }); toast("의견을 남겼어요"); openMaterial(id);
@@ -766,9 +821,10 @@ async function pageCompose(main, { soft }) {
   main.innerHTML = `
     <div class="page-head"><div><h1 class="title"><em>발표 구성</em></h1><p class="sub">수집한 조사 자료를 바탕으로 발표 흐름을 정리해 보세요.</p></div>
       <button class="btn ghost" id="exp" style="width:190px;color:var(--primary-dark)">발표 개요 내보내기 ↗</button></div>
-    ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><button class="btn ghost sm" id="editKm" style="height:30px;color:var(--primary-dark)">메시지 수정</button></div>
+    ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><div class="row" style="gap:8px"><button class="btn ghost sm" id="reDraft" style="height:30px;color:var(--primary-dark)">✦ AI 추천 다시 받기</button><button class="btn ghost sm" id="editKm" style="height:30px;color:var(--primary-dark)">메시지 수정</button></div></div>
         <p class="km-text">${esc(km.keyMessage)}</p><p class="tiny">AI 초안과 팀원의 의견을 함께 검토하여 완성한 메시지예요.</p></div>`
-    : `<div class="card soft km-card"><b style="color:var(--primary-dark)">AI가 제안한 메시지 초안</b>
+    : `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">AI가 제안한 메시지 초안</b>
+          <div class="row" style="gap:8px">${km.draft ? `<button class="btn ghost sm" id="useDraft" style="height:30px">입력칸에 넣기</button>` : ""}<button class="btn ghost sm" id="reDraft" style="height:30px;color:var(--primary-dark)">↻ 다른 초안 받기</button></div></div>
         <p class="km-text" id="draftTxt">${km.draft ? esc(km.draft) : done.length ? "AI가 자료와 팀원 의견을 읽고 초안을 만들고 있어요…" : "자료가 모이면 AI가 메시지 초안을 제안해요."}</p>
         <p class="tiny">팀원 의견과 연결 자료를 확인한 후 최종 메시지를 직접 확정해 주세요.</p>
         <a class="link small" id="seeNotes" style="display:inline-block;margin-top:14px">팀원 의견 ${km.draftNoteCount}건 참고 ↗</a></div>
@@ -778,8 +834,10 @@ async function pageCompose(main, { soft }) {
         <textarea class="input bare" id="km" placeholder="AI 초안과 팀원 의견을 참고해 우리 팀의 주장을 써 주세요.">${esc(km.keyMessage || "")}</textarea>
         <div class="row" style="justify-content:flex-end"><button class="btn sm" id="saveKm" style="height:36px;width:100px">메시지 저장</button></div></div>
       <p class="tiny" style="margin:14px 2px;color:var(--text-2)">이 문장은 팀이 직접 수정하고 확정하는 최종 발표 주장이에요.</p>`}
-    <h2 class="section-title" style="margin-top:44px">발표 목차</h2>
-    <p class="section-sub">조사 소주제와 별개로 발표 순서와 흐름을 구성해요. 끌어서 순서를 바꿀 수 있어요.</p>
+    <div class="row between" style="margin-top:44px;align-items:flex-end"><div><h2 class="section-title" style="margin:0">발표 목차</h2>
+      <p class="section-sub" style="margin:6px 0 0">조사 소주제와 별개로 발표 순서와 흐름을 구성해요. 끌어서 순서를 바꿀 수 있어요.</p></div>
+      <button class="btn soft" id="sugO" style="width:170px;height:42px">✦ AI 목차 제안</button></div>
+    <div style="height:14px"></div>
     <div id="ol">${items.map((o, n) => `<div class="outline-item" data-n="${n}" draggable="true">
       <span class="handle" title="끌어서 순서 바꾸기">⋮⋮</span>
       <span class="num">${String(n + 1).padStart(2, "0")}</span>
@@ -813,6 +871,34 @@ async function pageCompose(main, { soft }) {
     editingKm = false; toast("핵심 메시지를 저장했어요"); rerender();
   };
   if ($("#editKm")) $("#editKm").onclick = () => { editingKm = true; rerender(); };
+  if ($("#useDraft")) $("#useDraft").onclick = () => { $("#km").value = km.draft; $("#km").focus(); };
+  $("#reDraft").onclick = async () => {
+    editingKm = true;
+    progressModal("메시지 초안을 다시 만들고 있어요", "자료와 팀원 의견을 다시 읽고 있어요. 팀이 쓴 메시지는 그대로 남아요.");
+    try { DASH.keyMessage = await api("POST", `/rooms/${ROOM}/key-message/draft`); closeLayerQuiet(); rerender(); }
+    catch (e) { closeLayerQuiet(); toast(e.message); rerender(); }
+  };
+  $("#sugO").onclick = async () => {
+    progressModal("발표 목차를 제안하고 있어요", "모은 자료와 핵심 메시지를 보고 발표 흐름을 짜고 있어요.");
+    let sug;
+    try { sug = (await api("POST", `/rooms/${ROOM}/outline/suggest`)).items; }
+    catch (e) { closeLayerQuiet(); return toast(e.message); }
+    if (!sug.length) { closeLayerQuiet(); return toast("자료가 더 모이면 제안할 수 있어요"); }
+    const has = items.some((x) => x.title.trim());
+    openLayer(`<div class="modal wide"><div class="row between"><h3 style="margin:0">✦ AI가 제안한 발표 목차</h3><button class="close" data-x>✕</button></div>
+      <p class="small muted" style="margin:6px 0 16px">출발점이에요. 가져온 뒤 제목·설명·순서·연결 자료를 팀이 직접 고쳐 주세요.</p>
+      <div class="sug-list">${sug.map((o, n) => `<div class="sug-item"><span class="num">${String(n + 1).padStart(2, "0")}</span><div class="grow"><b class="small">${esc(o.title)}</b>
+        <p class="tiny" style="margin-top:4px;color:var(--text-2)">${esc(o.description)}</p></div><span class="pill gray sm">자료 ${o.materialIds.length}건</span></div>`).join("")}</div>
+      <div class="row" style="margin-top:20px">${has ? `<button class="btn grow" id="sugReplace">지금 목차 대신 쓰기</button><button class="btn ghost grow" id="sugAppend">아래에 이어 붙이기</button>`
+        : `<button class="btn grow" id="sugReplace">이 목차로 시작하기</button>`}</div></div>`);
+    const apply = async (replace) => {
+      const add = sug.map((o) => ({ title: o.title, description: o.description, materialIds: o.materialIds }));
+      if (replace) items.splice(0, items.length, ...add); else items.push(...add);
+      await saveOutline(); closeLayerQuiet(); toast("목차를 가져왔어요. 자유롭게 고쳐 보세요"); rerender();
+    };
+    $("#sugReplace").onclick = () => apply(true);
+    if ($("#sugAppend")) $("#sugAppend").onclick = () => apply(false);
+  };
   $("#addO").onclick = async () => { items.push({ title: "새 목차", description: "", materialIds: [] }); await saveOutline(); rerender(); };
   const autosave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveOutline, 700); };
   let dragFrom = null;
