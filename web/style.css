@@ -375,3 +375,15 @@ button.me:hover { background: var(--field); }
 .dn-h { font-size: 14px; margin: 18px 0 8px; display: flex; align-items: center; gap: 6px; }
 .note.dn.skipped { opacity: .72; }
 .note.dn.skipped:hover { opacity: 1; }
+/* 선 아이콘 버튼 (고치기·지우기) */
+.icon-btn.ico-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border-radius: 8px; }
+.icon-btn.ico-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon-btn.ico-btn:hover { background: var(--field); color: var(--text); }
+.icon-btn.ico-btn[data-del]:hover { color: var(--bad); background: var(--bad-soft); }
+.date-edit .edit-ico { width: 13px; height: 13px; margin: 0 0 0 6px; vertical-align: -1px; color: var(--text-3); }
+.ico-s svg, .ico-s svg * { fill: none; }
+/* 과제 안내문 첨부 칩 */
+.guide-chip { display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px 0 14px; border-radius: 12px; background: var(--primary-soft); color: var(--primary-dark); font-size: 13px; font-weight: 600; max-width: 420px; }
+.guide-chip .ico-s { width: 16px; height: 16px; margin: 0; }
+.guide-chip .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide-chip button { font-size: 16px; color: var(--primary-dark); padding: 0 4px; }

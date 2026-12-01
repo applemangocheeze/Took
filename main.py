@@ -175,6 +175,8 @@ class RoomIn(BaseModel):
     title: str                                   # 발표 주제
     courseName: str = ""
     guideText: str = ""
+    guideFileName: str = ""
+    guideFileText: str = ""
     dueDate: Optional[date] = None
     ownerName: str                               # 카카오 로그인 대신 이름으로
 
@@ -247,7 +249,8 @@ def me(s: Session = Depends(get_session), x_user_token: str = Header(None)):
 @app.post("/rooms", summary="새 프로젝트 만들기 (발표 주제·강의명·마감일·안내문)")
 def create_room(body: RoomIn, s: Session = Depends(get_session), x_user_token: str = Header(None)):
     room = Room(title=body.title.strip(), topic=body.title.strip(), courseName=body.courseName.strip(),
-                guideText=body.guideText, dueDate=body.dueDate)
+                guideText=body.guideText, dueDate=body.dueDate,
+                guideFileName=body.guideFileName, guideFileText=body.guideFileText)
     s.add(room); s.flush()
     user = current_user(s, x_user_token)
     owner = Member(roomId=room.id, displayName=(user.nickname if user else body.ownerName.strip()) or "나", role="방 만든 사람",
@@ -261,6 +264,8 @@ class RoomPatch(BaseModel):
     courseName: Optional[str] = None
     dueDate: Optional[date] = None
     guideText: Optional[str] = None
+    guideFileName: Optional[str] = None          # 바뀐 때만 보냄 ("" = 파일 빼기)
+    guideFileText: Optional[str] = None
 
 
 @app.patch("/rooms/{roomId}", summary="프로젝트 정보 수정 (발표 주제·강의명·마감일·안내문)")
@@ -274,10 +279,13 @@ def patch_room(roomId: str, body: RoomPatch, s: Session = Depends(get_session), 
         room.dueDate = body.dueDate
     if body.guideText is not None:
         room.guideText = body.guideText
+    if body.guideFileName is not None:
+        room.guideFileName = body.guideFileName
+        room.guideFileText = body.guideFileText or ""
     s.add(room); s.commit()
     hub.notify(roomId, "room")
     return {"roomId": room.id, "title": room.title, "courseName": room.courseName, "dueDate": room.dueDate,
-            "guideText": room.guideText}
+            "guideText": room.guideText, "guideFileName": room.guideFileName}
 
 
 @app.delete("/rooms/{roomId}", summary="프로젝트 삭제 (방 만든 사람만 · 자료·의견·점검 결과 모두 삭제)")
@@ -318,7 +326,8 @@ class SuggestIn(BaseModel):
 def suggest_plan(roomId: str, body: SuggestIn = SuggestIn(), s: Session = Depends(get_session),
                  x_member_id: str = Header(None)):
     room, _ = room_member(s, roomId, x_member_id)
-    guide = room.guideText.strip() or f"발표 주제: {room.topic}\n강의: {room.courseName}"
+    guide = "\n\n".join(x for x in (room.guideText.strip(), room.guideFileText.strip()) if x) \
+        or f"발표 주제: {room.topic}\n강의: {room.courseName}"
     try:
         plan = ai.plan_research(guide, body.teamClaim)
     except Exception:
@@ -704,14 +713,15 @@ def material_out(s, m, me=None, detail=True):
            "isKey": m.isKey, "addedBy": names.get(m.addedByMemberId), "kind": kind_of(m),
            "subtopicByTeam": m.subtopicEdited,
            "createdAt": m.createdAt.isoformat() if m.createdAt else None}
-    notes = s.exec(select(MaterialNote).where(MaterialNote.materialId == m.id)).all()
+    notes = sorted(s.exec(select(MaterialNote).where(MaterialNote.materialId == m.id)).all(),
+                   key=lambda n: (n.createdAt or n.updatedAt).replace(tzinfo=None))
     out["reviewedCount"] = sum(n.reviewed for n in notes)
     out["noteCount"] = sum(bool(n.note.strip()) for n in notes)
     if detail:
         out["summary"] = [x for x in m.summary.split("\n") if x]
         out["processingSec"] = m.processingSec
         out["files"] = files_of(s, m.id)
-        out["notes"] = [{"memberId": n.memberId, "displayName": names.get(n.memberId), "note": n.note,
+        out["notes"] = [{"id": n.id, "memberId": n.memberId, "displayName": names.get(n.memberId), "note": n.note,
                          "reviewed": n.reviewed, "isMine": n.memberId == me,
                          "updatedAt": n.updatedAt.isoformat()} for n in notes]
     return out
@@ -842,6 +852,49 @@ def put_note(materialId: str, body: NoteIn, s: Session = Depends(get_session), x
         n.reviewed = body.reviewed
     n.updatedAt = datetime.now(timezone.utc)
     s.add(n); s.commit()
+    hub.notify(mat.roomId, "notes", materialId=mat.id)
+    return material_out(s, mat, m.id)
+
+
+class NoteText(BaseModel):
+    note: str
+
+
+@app.post("/materials/{materialId}/notes", summary="③ 의견 남기기 (한 사람이 여러 개 남길 수 있음)")
+def add_note(materialId: str, body: NoteText, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    mat = s.get(Material, materialId) or err(404, "material_not_found", "자료를 찾을 수 없어요")
+    _, m = room_member(s, mat.roomId, x_member_id)
+    if not body.note.strip():
+        err(400, "empty_note", "의견을 적어 주세요")
+    s.add(MaterialNote(materialId=mat.id, memberId=m.id, note=body.note.strip()[:300])); s.commit()
+    hub.notify(mat.roomId, "notes", materialId=mat.id)
+    return material_out(s, mat, m.id)
+
+
+def my_note(s, note_id, x_member_id):
+    n = s.get(MaterialNote, note_id) or err(404, "note_not_found", "의견을 찾을 수 없어요")
+    mat = s.get(Material, n.materialId)
+    _, m = room_member(s, mat.roomId, x_member_id)
+    if n.memberId != m.id:
+        err(403, "not_mine", "내가 남긴 의견만 고치거나 지울 수 있어요")
+    return n, mat, m
+
+
+@app.patch("/notes/{noteId}", summary="③ 내 의견 고치기")
+def edit_note(noteId: str, body: NoteText, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    n, mat, m = my_note(s, noteId, x_member_id)
+    if not body.note.strip():
+        err(400, "empty_note", "의견을 적어 주세요")
+    n.note = body.note.strip()[:300]; n.updatedAt = datetime.now(timezone.utc)
+    s.add(n); s.commit()
+    hub.notify(mat.roomId, "notes", materialId=mat.id)
+    return material_out(s, mat, m.id)
+
+
+@app.delete("/notes/{noteId}", summary="③ 내 의견 지우기")
+def remove_note(noteId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    n, mat, m = my_note(s, noteId, x_member_id)
+    s.delete(n); s.commit()
     hub.notify(mat.roomId, "notes", materialId=mat.id)
     return material_out(s, mat, m.id)
 
@@ -1242,7 +1295,7 @@ def dashboard(roomId: str, s: Session = Depends(get_session), x_member_id: str =
     return {
         "room": {"id": room.id, "title": room.title, "courseName": room.courseName, "topic": room.topic,
                  "dueDate": room.dueDate, "dDay": d_day(room), "inviteCode": room.inviteCode,
-                 "teamClaim": room.teamClaim, "guideText": room.guideText, "planConfirmed": room.planConfirmed,
+                 "teamClaim": room.teamClaim, "guideText": room.guideText, "guideFileName": room.guideFileName, "planConfirmed": room.planConfirmed,
                  "perspectiveQuestions": to_list(room.perspectiveHints), "isDemo": room.isDemo},
         "stage": st_no, "steps": STEPS,
         "myTasks": [{"id": x["id"], "title": x["title"], "materialCount": x["materialCount"],

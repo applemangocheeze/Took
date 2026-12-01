@@ -60,6 +60,8 @@ class Room(SQLModel, table=True):                 # 팀플방
     topic: str = ""
     courseName: str = ""
     guideText: str = ""
+    guideFileName: str = ""                      # 첨부한 과제 안내문 파일 이름 (화면에 그대로 보여 줌)
+    guideFileText: str = ""                      # 그 파일에서 읽은 글 (AI 추천에만 씀, 입력칸엔 안 넣음)
     dueDate: Optional[date] = None
     inviteCode: str = Field(default_factory=lambda: secrets.token_urlsafe(6), unique=True)
     teamClaim: str = ""                          # 조사 계획 때 팀이 먼저 쓴 한 줄 주장
@@ -137,6 +139,7 @@ class MaterialNote(SQLModel, table=True):         # 팀원의 생각 + 원문 �
     reviewed: bool = False
     teamInclude: bool = False                    # AI가 빼도 팀이 '초안에 반영하기'를 누른 의견
     updatedAt: datetime = Field(default_factory=now)
+    createdAt: Optional[datetime] = Field(default_factory=now)   # 처음 남긴 때 (고쳐도 순서 유지)
 
 
 class CheckIssue(SQLModel, table=True):           # 자료 점검 결과 1건

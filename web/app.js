@@ -158,7 +158,9 @@ const ICON = {
   plus: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></svg>',
   search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
   bell: '<svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg>',
-  gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>',
+  gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+  file: '<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>',
   help: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01"/></svg>',
   dash: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
   folder: '<svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
@@ -325,22 +327,32 @@ function projectForm(v = {}) {
       <label class="field"><span>마감일 <i>*</i></span><input class="input soft" name="dueDate" required ${v.dueDate ? `type="date" value="${esc(v.dueDate)}"` : `placeholder="YYYY.MM.DD" onfocus="this.type='date'"`}></label>
       <label class="field" style="margin-bottom:12px"><span>과제 안내문 <small>선택 · 입력하거나 파일을 첨부해 주세요.</small></span>
         <textarea class="input soft" name="guideText" id="guide" placeholder="과제 요구사항, 조사 방향, 교수님 안내 등을 입력할 수 있어요.">${esc(v.guideText || "")}</textarea></label>
-      <label class="attach"><input type="file" id="gFile" accept=".pdf,.docx,.hwp,.hwpx,.txt,.md" hidden>＋ &nbsp;과제 안내문 파일 첨부 <span class="tiny">PDF · Word · 한글</span> <span class="tiny" id="gName"></span></label>
-      <p class="small" style="color:var(--primary-dark);margin-top:16px">입력한 과제 안내문은 AI의 조사 소주제·키워드 추천에 참고돼요.</p>
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+        <label class="attach" style="flex:0 0 auto"><input type="file" id="gFile" accept=".pdf,.docx,.hwp,.hwpx,.txt,.md" hidden>＋ &nbsp;과제 안내문 파일 첨부 <span class="tiny">PDF · Word · 한글</span></label>
+        <div id="gChip">${v.guideFileName ? guideChip(v.guideFileName) : ""}</div></div>
+      <p class="small" style="color:var(--primary-dark);margin-top:16px">입력한 과제 안내문과 첨부한 파일은 AI의 조사 소주제·키워드 추천에 참고돼요.</p>
     </form>`;
 }
+// 과제 안내문 파일: 입력칸에 붙이지 않고 '첨부됨' 칩으로 보여 줌 (읽은 글은 AI 추천에만 씀)
+let guideFile = { changed: false, name: "", text: "" };
+const guideChip = (name, loading) => `<span class="file-chip guide-chip"><span class="ico-s">${ICON.file}</span><span class="grow">${esc(name)}${loading ? " · 읽는 중…" : ""}</span>${loading ? "" : `<button type="button" id="gDel" title="첨부 빼기">×</button>`}</span>`;
 function bindGuideFile() {
+  guideFile = { changed: false, name: "", text: "" };
+  const bindDel = () => { if ($("#gDel")) $("#gDel").onclick = () => { guideFile = { changed: true, name: "", text: "" }; $("#gChip").innerHTML = ""; }; };
+  bindDel();
   $("#gFile").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
-    $("#gName").textContent = `· ${f.name} 읽는 중…`;
+    e.target.value = "";
+    $("#gChip").innerHTML = guideChip(f.name, true);
     try {
       const fd = new FormData(); fd.append("file", f);
       const { text } = await api("POST", "/guide/extract", fd, true);
-      $("#guide").value = [$("#guide").value.trim(), text].filter(Boolean).join("\n\n");
-      $("#gName").textContent = `· ${f.name}`;
-    } catch (err) { $("#gName").textContent = ""; toast(err.message); }
+      guideFile = { changed: true, name: f.name, text };
+      $("#gChip").innerHTML = guideChip(f.name); bindDel();
+    } catch (err) { $("#gChip").innerHTML = ""; toast(err.message); }
   };
 }
+const guideFields = () => (guideFile.changed ? { guideFileName: guideFile.name, guideFileText: guideFile.text } : {});
 const flowTitle = (isNew) => (isNew ? `<em>새 프로젝트</em> 생성하기` : `<em>프로젝트</em> 설정`);
 async function pageNew(main) {
   await askName();
@@ -356,7 +368,7 @@ async function pageNew(main) {
     const fd = Object.fromEntries(new FormData(e.target));
     const btn = $("button[type=submit]"); btn.disabled = true;
     try {
-      const r = await api("POST", "/rooms", { ...fd, ownerName: store.name });
+      const r = await api("POST", "/rooms", { ...fd, ...guideFields(), ownerName: store.name });
       store.setMember(r.roomId, r.memberId);
       go(`#/r/${r.roomId}/invite?new=1`);
     } catch (err) { toast(err.message); btn.disabled = false; }
@@ -376,7 +388,7 @@ async function pageSettings(main, { query }) {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target));
     const btn = $("button[type=submit]"); btn.disabled = true;
-    try { await api("PATCH", `/rooms/${ROOM}`, fd); toast("프로젝트 정보를 저장했어요"); go(`#/r/${ROOM}/invite${q}`); }
+    try { await api("PATCH", `/rooms/${ROOM}`, { ...fd, ...guideFields() }); toast("프로젝트 정보를 저장했어요"); go(`#/r/${ROOM}/invite${q}`); }
     catch (err) { toast(err.message); btn.disabled = false; }
   };
 }
@@ -742,10 +754,10 @@ async function openMaterial(id, editing = false) {
       <label class="ai-sel"><span id="subLbl">${m.subtopicByTeam ? "소주제" : "AI 분류"}</span> · <select id="mvSub"><option value="">미분류</option>${DASH.subtopics.map((s) => `<option value="${s.id}" ${m.subtopic?.id === s.id ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></label></div>
       <button class="close" data-x>✕</button></div>
     <div class="panel-body">
-      <div class="title-edit" id="ttlView"><h2 style="font-size:22px;font-weight:800;line-height:1.35">${esc(m.title)}</h2><button class="icon-btn" id="ttlBtn" title="제목 고치기">✎</button></div>
+      <div class="title-edit" id="ttlView"><h2 style="font-size:22px;font-weight:800;line-height:1.35">${esc(m.title)}</h2><button class="icon-btn ico-btn" id="ttlBtn" title="제목 고치기">${ICON.edit}</button></div>
       <div class="row hidden" id="ttlForm" style="gap:8px"><input class="input soft grow" id="ttlIn" value="${esc(m.title)}" maxlength="120"><button class="btn sm" id="ttlSave" style="height:40px">저장</button><button class="btn ghost sm" id="ttlCancel" style="height:40px">취소</button></div>
       <div class="grid3" style="margin:40px 0 20px;gap:10px"><div><p class="tiny">출처</p><p class="small" style="margin-top:8px">${esc(m.publisher || "출처 미상")}</p></div>
-        <div><p class="tiny">날짜</p><button class="small date-edit" id="pubBtn" title="날짜 직접 입력">${m.publishedAt ? fmtSpace(m.publishedAt) : "날짜 없음 · 입력"} ✎</button>
+        <div><p class="tiny">날짜</p><button class="small date-edit" id="pubBtn" title="날짜 직접 입력">${m.publishedAt ? fmtSpace(m.publishedAt) : "날짜 없음 · 입력"}<span class="ico-s edit-ico">${ICON.edit}</span></button>
           <input type="date" class="input soft hidden" id="pubIn" value="${esc(m.publishedAt || "")}" style="height:34px;margin-top:4px;padding:0 8px"></div>
         <div><p class="tiny">등록자</p><div class="row" style="gap:8px;margin-top:2px"><span class="avatar">${initial(m.addedBy)}</span><span class="small">${esc(m.addedBy)}</span></div></div></div>
       ${(() => {
@@ -766,12 +778,12 @@ async function openMaterial(id, editing = false) {
       <div class="row" style="margin:40px 0 6px"><h3 style="font-size:18px">팀원 의견</h3><span class="count">${shown.length}</span></div>
       <p class="tiny" style="color:var(--text-2)">자료를 확인하고 발표에 활용할 의견을 남겨보세요.</p>
       <div class="note" style="margin-top:18px"><b class="small">이 자료에 대한 내 의견</b>
-        <textarea class="input" id="myNote" maxlength="300" style="margin-top:14px;background:#FFFDFC;border-color:var(--border)" placeholder="이 자료에서 중요하다고 생각한 점이나 발표에 활용할 내용을 남겨보세요. (엔터로 등록, Shift+엔터로 줄바꿈)">${editing && mine ? esc(mine.note) : ""}</textarea>
-        <div class="row between" style="margin-top:10px"><span class="tiny" id="cnt">${editing && mine ? mine.note.length : 0}/300</span><button class="btn sm" id="saveNote" style="height:36px">의견 남기기</button></div></div>
+        <textarea class="input" id="myNote" maxlength="300" style="margin-top:14px;background:#FFFDFC;border-color:var(--border)" placeholder="이 자료에서 중요하다고 생각한 점이나 발표에 활용할 내용을 남겨보세요. (엔터로 등록, Shift+엔터로 줄바꿈)"></textarea>
+        <div class="row between" style="margin-top:10px"><span class="tiny" id="cnt">0/300</span><button class="btn sm" id="saveNote" style="height:36px">의견 남기기</button></div></div>
       ${shown.map((n) => `<div class="note"><div class="row"><span class="avatar">${initial(n.displayName)}</span><b class="small">${esc(n.displayName)}</b>
         <span class="tiny">${relTime(n.updatedAt)}</span><span class="grow"></span>
-        ${n.isMine ? `<button class="icon-btn" data-edit title="수정">✎</button><button class="icon-btn" data-del title="삭제">⌫</button>` : ""}</div>
-        <p class="small" style="margin:12px 0 0 38px">${esc(n.note)}</p></div>`).join("")}
+        ${n.isMine ? `<button class="icon-btn ico-btn" data-edit="${n.id}" title="고치기">${ICON.edit}</button><button class="icon-btn ico-btn" data-del="${n.id}" title="지우기">${ICON.trash}</button>` : ""}</div>
+        <p class="small note-text" data-text="${n.id}" style="margin:12px 0 0 38px">${esc(n.note)}</p></div>`).join("")}
       <div class="del-zone" id="delZone"><button class="link danger" id="delM"><span class="ico-s">${ICON.trash}</span>이 자료 삭제하기</button></div>
     </div>`, { panel: true, onClose: () => route(true) });
   // 제목 고치기
@@ -801,10 +813,20 @@ async function openMaterial(id, editing = false) {
   };
   $("#saveNote").onclick = async () => {
     const v = $("#myNote").value.trim(); if (!v) return toast("의견을 적어 주세요");
-    await api("PUT", `/materials/${id}/note`, { note: v }); toast("의견을 남겼어요"); openMaterial(id);
+    await api("POST", `/materials/${id}/notes`, { note: v }); toast("의견을 남겼어요"); openMaterial(id);
   };
-  if ($("[data-edit]")) $("[data-edit]").onclick = () => openMaterial(id, true);
-  if ($("[data-del]")) $("[data-del]").onclick = async () => { await api("PUT", `/materials/${id}/note`, { note: "" }); openMaterial(id); };
+  // 내 의견 고치기: 그 자리에서 바로 고치고 엔터로 저장
+  $$("[data-edit]", $("#layer")).forEach((b) => (b.onclick = () => {
+    const p = $(`[data-text="${b.dataset.edit}"]`), old = p.textContent;
+    p.innerHTML = `<textarea class="input" maxlength="300" style="min-height:70px;background:#FFFDFC">${esc(old)}</textarea>
+      <div class="row" style="gap:8px;justify-content:flex-end;margin-top:8px"><button class="btn ghost sm" data-c style="height:32px">취소</button><button class="btn sm" data-s style="height:32px">저장</button></div>`;
+    const ta = $("textarea", p); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+    const save = async () => { const v = ta.value.trim(); if (!v) return toast("의견을 적어 주세요"); await api("PATCH", `/notes/${b.dataset.edit}`, { note: v }); toast("의견을 고쳤어요"); openMaterial(id); };
+    $("[data-s]", p).onclick = save;
+    $("[data-c]", p).onclick = () => { p.textContent = old; };
+    ta.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); save(); } };
+  }));
+  $$("[data-del]", $("#layer")).forEach((b) => (b.onclick = async () => { await api("DELETE", `/notes/${b.dataset.del}`); toast("의견을 지웠어요"); openMaterial(id); }));
   $("#mvSub").onchange = async (e) => {
     await api("PATCH", `/materials/${id}`, e.target.value ? { subtopicId: e.target.value } : { unsort: true });
     $("#subLbl").textContent = "소주제";
@@ -887,7 +909,7 @@ function notesLabel(km) {
   const ns = km.draftNotes || [];
   if (!ns.length) return "아직 팀원 의견이 없어요";
   const used = ns.filter((n) => n.state === "used").length, skip = ns.filter((n) => n.state === "skipped").length, fresh = ns.filter((n) => n.state === "new").length;
-  return `반영한 의견 ${used}건 · 반영 안 한 의견 ${skip}건${fresh ? ` · 새 의견 ${fresh}건` : ""} 보기 ↗`;
+  return `반영한 팀원 의견 ${used}건 보기 ↗`;
 }
 function openDraftNotes(rerender) {
   const ns = DASH.keyMessage.draftNotes || [];
@@ -899,10 +921,9 @@ function openDraftNotes(rerender) {
   const sec = (title, sub, list) => list.length ? `<h4 class="dn-h">${title} <span class="count">${list.length}</span></h4><p class="tiny" style="margin:-4px 0 10px">${sub}</p>${list.map(item).join("")}` : "";
   const used = ns.filter((n) => n.state === "used"), skip = ns.filter((n) => n.state === "skipped"), fresh = ns.filter((n) => n.state === "new");
   openLayer(`<div class="modal wide"><div class="row between"><h3 style="margin:0">초안에 쓴 팀원 의견</h3><button class="close" data-x>✕</button></div>
-    <p class="small muted" style="margin:6px 0 18px">AI가 의견마다 발표 주장에 쓸 내용이 있는지 판단했어요. 잘못 빠진 의견은 '초안에 반영하기'를 눌러 주세요.</p>
-    <div class="sug-list">${ns.length ? sec("초안에 반영한 의견", "이 의견들과 자료 요약으로 초안을 썼어요.", used)
-      + sec("반영하지 않은 의견", "이유 없는 짧은 반응이나 잡담으로 보여 초안에 쓰지 않았어요.", skip)
-      + sec("초안 이후 새로 달린 의견", "'다른 초안 받기'를 누르면 반영할지 다시 판단해요.", fresh) : '<p class="small muted">아직 남긴 의견이 없어요.</p>'}</div>
+    <p class="small muted" style="margin:6px 0 18px">발표 주장에 쓸 내용이 담긴 의견만 골라 초안에 반영했어요. 이유 없는 짧은 반응은 빼고 썼어요.</p>
+    <div class="sug-list">${used.length ? used.map(item).join("") : '<p class="small muted">초안에 반영한 의견이 아직 없어요.</p>'}
+      ${fresh.length ? `<p class="tiny" style="margin-top:14px">초안 이후 새로 달린 의견 ${fresh.length}건은 '초안 다시 받기'를 누르면 반영할지 판단해요.</p>` : ""}</div>
     <div class="row" style="margin-top:18px"><button class="btn grow" id="dnRedo">↻ 이대로 초안 다시 받기</button><button class="btn ghost" data-x style="width:90px">닫기</button></div></div>`);
   $$("[data-inc]").forEach((b) => (b.onclick = async () => {
     await api("PATCH", `/notes/${b.dataset.inc}/include`, { include: b.dataset.v === "1" });
