@@ -534,6 +534,33 @@ def _resolve(uri):
 GROUNDING_OK = True
 
 
+def _bing_news(query):
+    """빙 뉴스 RSS → [(언론사 기사 주소, 제목)] (관련도순)"""
+    try:
+        from urllib.parse import quote, unquote
+        xml = requests.get(f"https://www.bing.com/news/search?q={quote(query)}&format=rss&setlang=ko&cc=KR",
+                           headers=HEADERS, timeout=TIMEOUT).text
+    except Exception:
+        return []
+    out = []
+    for item in re.findall(r"<item>(.*?)</item>", xml, re.S)[:12]:
+        t = re.search(r"<title>(.*?)</title>", item, re.S)
+        l = re.search(r"<link>(.*?)</link>", item, re.S)
+        if not (t and l):
+            continue
+        link = l.group(1).replace("&amp;", "&")
+        m = re.search(r"[?&]url=([^&]+)", link)
+        u = unquote(m.group(1)) if m else link
+        title = re.sub(r"<!\[CDATA\[|\]\]>|&[a-z#0-9]+;", "", t.group(1)).strip()
+        if u.startswith("http") and u not in [x[0] for x in out]:
+            out.append((u, title))
+    return out
+
+
+def _news_search(query):
+    return _bing_news(query) or _daum_news(query)
+
+
 def _daum_news(query):
     """다음 뉴스 검색 결과 → [(기사 주소, 제목)] (다음에 실린 기사만: 언론사·날짜를 정확히 읽을 수 있음)"""
     try:
@@ -591,12 +618,12 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
         queries = [q for q in (qd.get("queries") or []) if isinstance(q, str)][:4] or [f"{topic} {subtopic}"]
         hits = []
         with ThreadPoolExecutor(4) as ex:
-            for found in ex.map(_daum_news, queries):
+            for found in ex.map(_news_search, queries):
                 hits += [h for h in found if h[0] not in [x[0] for x in hits] and h[0] not in exclude_urls]
         if hits:                                     # 제목만 보고 관련 있는 기사부터 고르기 (본문을 다 읽기 전에 거름)
             lst = "\n".join(f"{k}. {t}" for k, (u, t) in enumerate(hits))
             pk, _ = ask_json([f"""발표 주제 "{topic}", 소주제 "{subtopic}"의 빈 곳({reason})을 채울 뉴스를 고른다.
-아래 기사 제목 중 이 소주제와 직접 관련 있는 것만 관련 높은 순으로 최대 6개 번호를 골라라. 관련 없으면 빼라.
+아래 기사 제목 중 이 소주제와 직접 관련 있는 것만 관련 높은 순으로 최대 7개 번호를 골라라. 관련 없으면 빼라.
 형식: {{"pick": [0, 3]}}
 {lst}"""], temperature=0)
             idx = [i for i in (pk.get("pick") or []) if isinstance(i, int) and 0 <= i < len(hits)]
@@ -615,7 +642,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     body = "\n\n".join(f"[s{k + 1}] 제목: {i.get('title')}\n본문: {(i.get('text') or '')[:1800]}" for k, (u, i) in enumerate(ok))
     data, _ = ask_json([f"""소주제 "{subtopic}"에 부족한 점: {reason}
 아래 자료마다 판단하라. JSON으로만 답한다.
-- fits: 이 빈 곳을 실제로 채우는 자료면 true (주제와 상관없거나 광고·홍보면 false)
+- fits: 발표 주제 "{topic}"를 직접 다루면서 이 빈 곳을 실제로 채우는 자료면 true. 다른 업계·다른 대상 이야기이거나, 단순 행사 홍보·광고면 false
 - title: 기사·자료 제목(원래 제목 그대로, 사이트 이름 빼고)
 - summary: 핵심 3줄 (각 40자 이내, 본문에 있는 내용만)
 - why: 어떤 빈 곳을 어떻게 채우는지 한 줄 (25자 이내, 예: "폐기물 증가 수치로 '한계'를 보여줘요")
