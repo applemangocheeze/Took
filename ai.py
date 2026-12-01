@@ -558,8 +558,50 @@ def _bing_news(query):
     return out
 
 
+def _gnews(query):
+    """구글 뉴스 RSS → [("gnews:<id>", 제목 - 언론사)] (관련도 높음, 주소는 고른 뒤에 풂)"""
+    try:
+        from urllib.parse import quote
+        xml = requests.get(f"https://news.google.com/rss/search?q={quote(query + ' when:3y')}&hl=ko&gl=KR&ceid=KR:ko",
+                           headers=HEADERS, timeout=TIMEOUT).text
+    except Exception:
+        return []
+    out = []
+    for item in re.findall(r"<item>(.*?)</item>", xml, re.S)[:12]:
+        t = re.search(r"<title>(.*?)</title>", item, re.S)
+        l = re.search(r"<link>https://news\.google\.com/rss/articles/([^<?]+)", item)
+        if t and l:
+            out.append(("gnews:" + l.group(1), re.sub(r"<!\[CDATA\[|\]\]>|&[a-z#0-9]+;", "", t.group(1)).strip()))
+    return out
+
+
+def _gnews_url(gid):
+    """구글 뉴스 기사 id → 실제 언론사 기사 주소"""
+    try:
+        page = requests.get(f"https://news.google.com/rss/articles/{gid}", headers=HEADERS, timeout=TIMEOUT).text
+        sg = re.search(r'data-n-a-sg="([^"]+)"', page).group(1)
+        ts = re.search(r'data-n-a-ts="([^"]+)"', page).group(1)
+        inner = json.dumps(["garturlreq", [["X", "X", ["X", "X"], None, None, 1, 1, "US:en", None, 1, None, None, None, None, None, 0, 1],
+                                           "X", "X", 1, [1, 1, 1], 1, 1, None, 0, 0, None, 0], gid, int(ts), sg])
+        r = requests.post("https://news.google.com/_/DotsSplashUi/data/batchexecute",
+                          data={"f.req": json.dumps([[["Fbv4je", inner, None, "generic"]]])},
+                          headers={**HEADERS, "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"}, timeout=TIMEOUT)
+        body = r.text.split("\n\n", 1)[1]
+        return json.loads(json.loads(body)[0][2])[1]
+    except Exception:
+        return ""
+
+
+SEARCH_TRACE = {}
+
+
 def _news_search(query):
-    return _bing_news(query) or _daum_news(query)
+    for name, fn in (("google", _gnews), ("bing", _bing_news), ("daum", _daum_news)):
+        found = fn(query)
+        SEARCH_TRACE[name] = SEARCH_TRACE.get(name, 0) + len(found)
+        if found:
+            return found
+    return []
 
 
 def _daum_news(query):
@@ -618,6 +660,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
 형식: {{"queries": ["...", "...", "...", "..."]}}"""], temperature=0)
         queries = [q for q in (qd.get("queries") or []) if isinstance(q, str)][:4] or [f"{topic} {subtopic}"]
         hits = []
+        SEARCH_TRACE.clear()
         with ThreadPoolExecutor(4) as ex:
             for found in ex.map(_news_search, queries):
                 hits += [h for h in found if h[0] not in [x[0] for x in hits] and h[0] not in exclude_urls]
@@ -636,9 +679,14 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
                     continue
                 if 0 <= i < len(hits) and i not in idx:
                     idx.append(i)
-            urls = [hits[i][0] for i in idx] or [h[0] for h in hits[:6]]   # 고르기가 실패하면 상위 기사로
+            urls = [hits[i][0] for i in idx]
+            if any(u.startswith("gnews:") for u in urls):
+                with ThreadPoolExecutor(6) as ex:
+                    urls = [u if not u.startswith("gnews:") else v for u, v in
+                            zip(urls, ex.map(lambda u: _gnews_url(u[6:]) if u.startswith("gnews:") else u, urls))]
+                urls = [u for u in urls if u and not u.startswith("gnews:")]
         FIND_TRACE.update(queries=queries, hits=len(hits), picked=len(idx) if hits else 0, pickRaw=str(pk)[:120] if hits else "",
-                          sample=[h[0][:60] for h in hits[:3]])
+                          sample=[h[0][:60] for h in hits[:3]], sources=dict(SEARCH_TRACE), resolved=len(urls))
     seen, cand = set(exclude_urls), []
     for u in urls:
         key = u.split("#")[0]
