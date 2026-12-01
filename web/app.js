@@ -497,7 +497,9 @@ function openAddMaterial(retryOf = null) {
     <label class="attach" style="margin-top:12px"><input type="file" id="amFile" multiple accept="image/*,.pdf" hidden>＋ &nbsp;PDF · 이미지 파일 첨부</label>
     <p class="tiny" style="margin-top:6px;text-align:left">이미지 여러 장을 골라 한 자료로 묶을 수 있어요. 여러 번 눌러 더 추가해도 돼요.</p>
     <div class="file-list" id="amList"></div>
-    <div class="row" style="margin-top:20px"><button class="btn grow" id="amGo">등록하기</button><button class="btn ghost" data-x>닫기</button></div></div>`);
+    <div class="row" style="margin-top:20px"><button class="btn grow" id="amGo">등록하기</button><button class="btn ghost" data-x>닫기</button></div>
+    ${retryOf ? `<button class="link danger" id="amDel" style="margin-top:16px"><span class="ico-s">${ICON.trash}</span>잘못 올린 자료라면 지우기</button>` : ""}</div>`);
+  if ($("#amDel")) $("#amDel").onclick = () => confirmDeleteMaterial(retryOf);
   const picked = [];
   const drawList = () => {
     $("#amList").innerHTML = picked.map((f, i) => `<div class="file-chip">${f.type.startsWith("image/") ? `<img src="${URL.createObjectURL(f)}">` : `<span class="pdf-ico">PDF</span>`}
@@ -516,6 +518,15 @@ function openAddMaterial(retryOf = null) {
     if (files.length) return submitMaterial({ inputType: guessType(files), files, retryOf });
     const t = ($("#amText")?.value || "").trim(); if (!t) return toast("링크나 파일을 넣어 주세요");
     submitMaterial(t.startsWith("http") ? { inputType: "link", url: t } : { inputType: "memo", memoText: t });
+  };
+}
+function confirmDeleteMaterial(id) {
+  openLayer(`<div class="modal"><div class="badge" style="color:var(--bad);background:var(--bad-soft)"><span class="ico-s" style="width:24px;height:24px;margin:0">${ICON.trash}</span></div>
+    <h3>이 자료를 지울까요?</h3><p class="muted small">지운 자료와 팀원 의견은 되돌릴 수 없어요.</p>
+    <div class="row" style="justify-content:center;margin-top:24px"><button class="btn danger-btn" id="dmOk" style="width:140px">삭제하기</button><button class="btn ghost" data-x style="width:90px">취소</button></div></div>`);
+  $("#dmOk").onclick = async () => {
+    try { await api("DELETE", `/materials/${id}`); closeLayerQuiet(); toast("자료를 지웠어요"); route(true); }
+    catch (e) { toast(e.message); }
   };
 }
 function failModal(again) {
@@ -662,7 +673,9 @@ async function pageMaterials(main, { query }) {
       <div class="col-list">${c.items.map((m) => `<div class="mcard" data-m="${m.id}" data-hay="${esc(hay(m))}" draggable="true">
         <h4><span>${esc(m.title)}</span>${m.status === "읽기실패" ? '<span class="tag" style="background:var(--bad-soft);color:var(--bad)">실패</span>' : typeTag(m)}</h4>
         <div class="meta"><div>${esc(m.publisher || "출처 미상")} · ${fmtDot(m.publishedAt)}</div>
-          <div class="row between" style="margin-top:8px"><span class="avatar sm" title="등록 ${esc(m.addedBy)}">${initial(m.addedBy)}</span><span class="link tiny-link">상세 보기 ›</span></div></div></div>`).join("")}</div>
+          <div class="row between" style="margin-top:8px"><span class="avatar sm" title="등록 ${esc(m.addedBy)}">${initial(m.addedBy)}</span>${m.status === "읽기실패"
+            ? `<span class="row" style="gap:10px"><button class="fail-del" data-del-m="${m.id}" title="이 자료 지우기"><span class="ico-s">${ICON.trash}</span>삭제</button><span class="link tiny-link">다시 올리기 ›</span></span>`
+            : `<span class="link tiny-link">상세 보기 ›</span>`}</div></div></div>`).join("")}</div>
     </div>`).join("")}</div>
     <p class="tiny" style="margin-top:20px">자료 카드를 끌어서 순서를 바꾸거나 다른 소주제로 옮길 수 있어요. 자료 상세에서 AI 요약을 확인하고 팀원의 생각을 남겨 보세요.</p>`;
   // 검색: 화면을 다시 그리지 않고 카드만 숨김 (한글 입력이 끊기지 않게)
@@ -679,6 +692,7 @@ async function pageMaterials(main, { query }) {
     if (m.status === "읽기실패") return openAddMaterial(m.id);
     openMaterial(m.id);
   }));
+  $$("[data-del-m]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); confirmDeleteMaterial(b.dataset.delM); }));
   bindBoardDrag();
   const open = query.get("m");
   if (open) { history.replaceState(null, "", `#/r/${ROOM}/materials`); openMaterial(open); }
