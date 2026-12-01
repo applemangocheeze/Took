@@ -1035,15 +1035,34 @@ class KeyMessageIn(BaseModel):
 def key_message_draft(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
     room, _ = room_member(s, roomId, x_member_id)
     mats = s.exec(select(Material).where(Material.roomId == roomId, Material.status == "완료")).all()
-    notes = [n.note for n in s.exec(select(MaterialNote).join(Material).where(Material.roomId == roomId)).all() if n.note]
+    names = {x.id: x.displayName for x in s.exec(select(Member).where(Member.roomId == roomId)).all()}
+    rows = [(n, mt) for n, mt in s.exec(select(MaterialNote, Material).join(Material).where(Material.roomId == roomId)).all() if n.note.strip()]
+    notes = [{"id": n.id, "material": mt.title, "author": names.get(n.memberId, ""), "text": n.note.strip(), "forced": n.teamInclude}
+             for n, mt in rows]
     try:
-        room.keyMessageDraft = ai.draft_key_message(room.topic, [{"title": x.title, "summary": x.summary} for x in mats], notes)
+        room.keyMessageDraft, dec = ai.draft_key_message(room.topic, [{"title": x.title, "summary": x.summary} for x in mats], notes)
     except Exception:
         err(503, "ai_busy", "AI가 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
-    room.draftNoteCount = len(notes)
+    room.draftNotes = json.dumps([{"noteId": k, "used": u, "reason": r} for k, (u, r) in dec.items()], ensure_ascii=False)
+    room.draftNoteCount = sum(1 for u, _ in dec.values() if u)
     s.add(room); s.commit()
     hub.notify(roomId, "keyMessage")
     return key_message_out(s, room)
+
+
+class IncludeIn(BaseModel):
+    include: bool
+
+
+@app.patch("/notes/{noteId}/include", summary="⑤ AI가 뺀 의견을 팀이 '초안에 반영하기' (또는 되돌리기)")
+def note_include(noteId: str, body: IncludeIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    n = s.get(MaterialNote, noteId) or err(404, "note_not_found", "의견을 찾을 수 없어요")
+    mat = s.get(Material, n.materialId)
+    room, _ = room_member(s, mat.roomId, x_member_id)
+    n.teamInclude = body.include
+    s.add(n); s.commit()
+    hub.notify(room.id, "keyMessage")
+    return {"noteId": n.id, "forced": n.teamInclude}
 
 
 @app.get("/rooms/{roomId}/notes", summary="⑤ 팀원 의견 모아 보기 (초안 참고용)")
@@ -1072,11 +1091,27 @@ def key_message(roomId: str, body: KeyMessageIn, s: Session = Depends(get_sessio
     return key_message_out(s, room)
 
 
+def draft_notes_out(s, room):
+    """초안에 반영한/안 한 의견 + 초안 이후 새로 달린 의견 (화면에 그대로 보여 줌)"""
+    dec = {d["noteId"]: d for d in (json.loads(room.draftNotes) if room.draftNotes else [])}
+    names = {x.id: x.displayName for x in s.exec(select(Member).where(Member.roomId == room.id)).all()}
+    out = []
+    for n, mt in s.exec(select(MaterialNote, Material).join(Material).where(Material.roomId == room.id)).all():
+        if not n.note.strip():
+            continue
+        d = dec.get(n.id)
+        out.append({"noteId": n.id, "displayName": names.get(n.memberId, ""), "materialId": mt.id, "materialTitle": mt.title,
+                    "note": n.note, "forced": n.teamInclude,
+                    "state": "new" if not d else ("used" if d["used"] else "skipped"), "reason": d["reason"] if d else ""})
+    return out
+
+
 def key_message_out(s, room):
     r = json.loads(room.keyMessageReview) if room.keyMessageReview else {"support": [], "counter": [], "question": ""}
     pick = lambda ids: [{"id": m.id, "title": m.title} for m in (s.get(Material, i) for i in ids) if m]  # noqa: E731
     sup, cnt = pick(r.get("support", [])), pick(r.get("counter", []))
     return {"keyMessage": room.keyMessage, "draft": room.keyMessageDraft, "draftNoteCount": room.draftNoteCount,
+            "draftNotes": draft_notes_out(s, room),
             "support": sup, "counter": cnt, "question": r.get("question", ""),
             "label": f"뒷받침 자료 {len(sup)}건, 반대 근거 {len(cnt)}건" if room.keyMessage else ""}
 

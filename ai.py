@@ -439,23 +439,46 @@ def review_key_message(key_message, materials):
 
 
 # ── ⑤ 핵심 메시지 초안 ──────────────────────────────────
+def _looks_like_opinion(t):
+    """가짜 AI 모드용: 이유 없는 짧은 반응(ㅋㅋ·좋은듯)은 빼기"""
+    core = re.sub(r"[ㅋㅎㅠㅜ.!?~\s]", "", t)
+    return len(core) >= 10
+
+
 def draft_key_message(topic, materials, notes):
-    """materials: [{"title","summary"}], notes: [str] → 초안 한 문장"""
+    """materials: [{"title","summary"}]
+    notes: [{"id","material","author","text","forced"}]  (forced = 팀이 꼭 반영하라고 한 의견)
+    → (초안 한 문장, {note_id: (반영 여부, 이유)})  — 의견마다 판단을 남겨 화면에 그대로 보여 줌"""
     if FAKE or not materials:
-        return f"{topic}은(는) 우리 사회에 기회와 과제를 함께 가져오므로, 근거를 바탕으로 균형 있게 살펴봐야 한다."
+        dec = {n["id"]: (True, "팀이 반영하기로 함") if n["forced"] else
+               ((True, "자료 활용 방향이 담김") if _looks_like_opinion(n["text"]) else (False, "이유 없는 짧은 반응"))
+               for n in notes}
+        return f"{topic}은(는) 우리 사회에 기회와 과제를 함께 가져오므로, 근거를 바탕으로 균형 있게 살펴봐야 한다.", dec
     mats = "\n".join(f"- {m['title']}: {m['summary'].replace(chr(10), ' / ')}" for m in materials[:30])
-    nts = "\n".join(f"- {n}" for n in notes[:20]) or "- (없음)"
+    key = {f"o{i + 1}": n for i, n in enumerate(notes[:60])}
+    nts = "\n".join(f"[{k}] (자료: {n['material']}){' [팀이 꼭 반영]' if n['forced'] else ''} {n['text']}" for k, n in key.items()) or "(없음)"
     data, _ = ask_json([f"""너는 대학생 발표 팀플 도우미다. 발표 주제는 "{topic}"이다.
-팀이 모은 자료 요약과 팀원 의견을 보고, 발표의 핵심 메시지 '초안' 한 문장을 제안하라.
-- 자료에 있는 내용만 근거로 쓴다. 지어내지 마라.
-- 60자 안팎의 한국어 한 문장, '~다'로 끝낸다.
-- 팀이 고쳐서 확정할 초안이므로 단정적인 수치나 과장은 피한다.
-형식: {{"message": "..."}}
+1단계 — 팀원 의견을 하나씩 보고, 발표 주장을 정하는 데 쓸 '의견'인지 판단하라.
+- use=true: 자료의 의미·중요성, 발표에서의 활용 방향, 찬성·반대 입장, 근거의 강약 등 내용이 있는 의견
+- use=false: 이유 없는 짧은 반응·감탄·잡담·장난 (예: "ㅋㅋ", "좋은듯", "별론 듯", 의미 없는 단어)
+- "[팀이 꼭 반영]" 표시가 있으면 반드시 use=true
+- reason: 판단 이유를 15자 이내로 (예: "활용 방향이 담김", "이유 없는 짧은 반응")
+2단계 — 자료 요약과 use=true 의견만 근거로 발표의 핵심 메시지 '초안' 한 문장을 쓴다.
+- 자료에 있는 내용만 근거로 쓴다. 지어내지 마라. use=false 의견은 초안에 영향을 주면 안 된다.
+- 60자 안팎의 한국어 한 문장, '~다'로 끝낸다. 단정적인 수치나 과장은 피한다.
+형식: {{"notes": [{{"id": "o1", "use": true, "reason": "..."}}], "message": "..."}}
 자료:
 {mats}
 팀원 의견:
-{nts}"""])
-    return (data.get("message") or "").strip()
+{nts}"""], temperature=0)
+    dec = {}
+    for x in data.get("notes") or []:
+        n = key.get(str(x.get("id")))
+        if n:
+            dec[n["id"]] = (True if n["forced"] else bool(x.get("use")), str(x.get("reason") or "")[:30])
+    for k, n in key.items():                         # AI가 빠뜨린 의견은 '판단 못 함'으로 표시
+        dec.setdefault(n["id"], (n["forced"], "팀이 반영하기로 함" if n["forced"] else "AI가 판단하지 못함"))
+    return (data.get("message") or "").strip(), dec
 
 
 # ── ⑤ 발표 목차 제안 ───────────────────────────────────

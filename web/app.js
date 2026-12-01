@@ -766,7 +766,7 @@ async function openMaterial(id, editing = false) {
       <div class="row" style="margin:40px 0 6px"><h3 style="font-size:18px">팀원 의견</h3><span class="count">${shown.length}</span></div>
       <p class="tiny" style="color:var(--text-2)">자료를 확인하고 발표에 활용할 의견을 남겨보세요.</p>
       <div class="note" style="margin-top:18px"><b class="small">이 자료에 대한 내 의견</b>
-        <textarea class="input" id="myNote" maxlength="300" style="margin-top:14px;background:#FFFDFC;border-color:var(--border)" placeholder="이 자료에서 중요하다고 생각한 점이나 발표에 활용할 내용을 남겨보세요.">${editing && mine ? esc(mine.note) : ""}</textarea>
+        <textarea class="input" id="myNote" maxlength="300" style="margin-top:14px;background:#FFFDFC;border-color:var(--border)" placeholder="이 자료에서 중요하다고 생각한 점이나 발표에 활용할 내용을 남겨보세요. (엔터로 등록, Shift+엔터로 줄바꿈)">${editing && mine ? esc(mine.note) : ""}</textarea>
         <div class="row between" style="margin-top:10px"><span class="tiny" id="cnt">${editing && mine ? mine.note.length : 0}/300</span><button class="btn sm" id="saveNote" style="height:36px">의견 남기기</button></div></div>
       ${shown.map((n) => `<div class="note"><div class="row"><span class="avatar">${initial(n.displayName)}</span><b class="small">${esc(n.displayName)}</b>
         <span class="tiny">${relTime(n.updatedAt)}</span><span class="grow"></span>
@@ -792,6 +792,7 @@ async function openMaterial(id, editing = false) {
     $("#delYes").onclick = async () => { await api("DELETE", `/materials/${id}`); closeLayerQuiet(); toast("자료를 삭제했어요"); route(true); };
   };
   $("#myNote").oninput = (e) => ($("#cnt").textContent = `${e.target.value.length}/300`);
+  $("#myNote").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("#saveNote").click(); } };
   if ($("#reup")) $("#reup").onclick = () => openAddMaterial(id);
   $("#pubBtn").onclick = () => { $("#pubBtn").classList.add("hidden"); const i = $("#pubIn"); i.classList.remove("hidden"); i.focus(); i.showPicker?.(); };
   $("#pubIn").onchange = async (e) => {
@@ -881,6 +882,39 @@ async function pageIssue(main, { id }) {
 // ════════════════════════════════════════════════════════
 let outlineDraft = null, saveTimer = null, editingKm = false;
 const draftTried = {};
+// 메시지 초안에 팀원 의견을 어떻게 썼는지 그대로 보여 주기 (AI 판단 → 팀이 확인하고 되돌릴 수 있게)
+function notesLabel(km) {
+  const ns = km.draftNotes || [];
+  if (!ns.length) return "아직 팀원 의견이 없어요";
+  const used = ns.filter((n) => n.state === "used").length, skip = ns.filter((n) => n.state === "skipped").length, fresh = ns.filter((n) => n.state === "new").length;
+  return `반영한 의견 ${used}건 · 반영 안 한 의견 ${skip}건${fresh ? ` · 새 의견 ${fresh}건` : ""} 보기 ↗`;
+}
+function openDraftNotes(rerender) {
+  const ns = DASH.keyMessage.draftNotes || [];
+  const item = (n) => `<div class="note dn ${n.state}"><div class="row"><span class="avatar">${initial(n.displayName)}</span><b class="small">${esc(n.displayName)}</b><span class="tiny">· ${esc(n.materialTitle)}</span><span class="grow"></span>
+      ${n.forced ? `<span class="pill sm">팀이 반영함</span><button class="link tiny" data-inc="${n.noteId}" data-v="0">되돌리기</button>`
+        : n.state === "skipped" ? `<button class="btn ghost sm" data-inc="${n.noteId}" data-v="1" style="height:30px">초안에 반영하기</button>` : ""}</div>
+      <p class="small" style="margin:10px 0 0 38px">${esc(n.note)}</p>
+      ${n.reason && !n.forced ? `<p class="tiny" style="margin:6px 0 0 38px">AI 판단 · ${esc(n.reason)}</p>` : ""}</div>`;
+  const sec = (title, sub, list) => list.length ? `<h4 class="dn-h">${title} <span class="count">${list.length}</span></h4><p class="tiny" style="margin:-4px 0 10px">${sub}</p>${list.map(item).join("")}` : "";
+  const used = ns.filter((n) => n.state === "used"), skip = ns.filter((n) => n.state === "skipped"), fresh = ns.filter((n) => n.state === "new");
+  openLayer(`<div class="modal wide"><div class="row between"><h3 style="margin:0">초안에 쓴 팀원 의견</h3><button class="close" data-x>✕</button></div>
+    <p class="small muted" style="margin:6px 0 18px">AI가 의견마다 발표 주장에 쓸 내용이 있는지 판단했어요. 잘못 빠진 의견은 '초안에 반영하기'를 눌러 주세요.</p>
+    <div class="sug-list">${ns.length ? sec("초안에 반영한 의견", "이 의견들과 자료 요약으로 초안을 썼어요.", used)
+      + sec("반영하지 않은 의견", "이유 없는 짧은 반응이나 잡담으로 보여 초안에 쓰지 않았어요.", skip)
+      + sec("초안 이후 새로 달린 의견", "'다른 초안 받기'를 누르면 반영할지 다시 판단해요.", fresh) : '<p class="small muted">아직 남긴 의견이 없어요.</p>'}</div>
+    <div class="row" style="margin-top:18px"><button class="btn grow" id="dnRedo">↻ 이대로 초안 다시 받기</button><button class="btn ghost" data-x style="width:90px">닫기</button></div></div>`);
+  $$("[data-inc]").forEach((b) => (b.onclick = async () => {
+    await api("PATCH", `/notes/${b.dataset.inc}/include`, { include: b.dataset.v === "1" });
+    const n = ns.find((x) => x.noteId === b.dataset.inc); n.forced = b.dataset.v === "1";
+    toast(n.forced ? "초안을 다시 받으면 이 의견도 반영해요" : "되돌렸어요"); openDraftNotes(rerender);
+  }));
+  $("#dnRedo").onclick = async () => {
+    progressModal("메시지 초안을 다시 만들고 있어요", "팀원 의견을 하나씩 다시 판단하고 있어요.");
+    try { DASH.keyMessage = await api("POST", `/rooms/${ROOM}/key-message/draft`); closeLayerQuiet(); rerender(); toast("새 초안을 받았어요"); }
+    catch (e) { closeLayerQuiet(); toast(e.message); }
+  };
+}
 async function pageCompose(main, { soft }) {
   const km = DASH.keyMessage;
   const [out, mats] = await Promise.all([api("GET", `/rooms/${ROOM}/outline`), api("GET", `/rooms/${ROOM}/materials`)]);
@@ -900,7 +934,7 @@ async function pageCompose(main, { soft }) {
           <div class="row" style="gap:8px">${km.draft ? `<button class="btn ghost sm" id="useDraft" style="height:30px">입력칸에 넣기</button>` : ""}<button class="btn ghost sm" id="reDraft" style="height:30px;color:var(--primary-dark)">↻ 다른 초안 받기</button></div></div>
         <p class="km-text" id="draftTxt">${km.draft ? esc(km.draft) : done.length ? "AI가 자료와 팀원 의견을 읽고 초안을 만들고 있어요…" : "자료가 모이면 AI가 메시지 초안을 제안해요."}</p>
         <p class="tiny">팀원 의견과 연결 자료를 확인한 후 최종 메시지를 직접 확정해 주세요.</p>
-        <a class="link small" id="seeNotes" style="display:inline-block;margin-top:14px">팀원 의견 ${km.draftNoteCount}건 참고 ↗</a></div>
+        <a class="link small" id="seeNotes" style="display:inline-block;margin-top:14px">${notesLabel(km)}</a></div>
       <h2 class="section-title" style="margin-top:40px">발표에서 전달할 핵심 주장</h2>
       <p class="section-sub">발표에서 강조할 한 가지 주장을 정하고, 조사 근거로 뒷받침해 보세요.</p>
       <div class="card"><p class="tiny" style="color:var(--text);font-weight:600;margin-bottom:12px">우리 팀이 정한 주장</p>
@@ -928,16 +962,10 @@ async function pageCompose(main, { soft }) {
     draftTried[ROOM] = true;
     api("POST", `/rooms/${ROOM}/key-message/draft`).then((k) => {
       DASH.keyMessage = k;
-      const t = $("#draftTxt"); if (t) { t.textContent = k.draft; $("#seeNotes").textContent = `팀원 의견 ${k.draftNoteCount}건 참고 ↗`; }
+      const t = $("#draftTxt"); if (t) { t.textContent = k.draft; $("#seeNotes").textContent = notesLabel(k); }
     }).catch(() => { const t = $("#draftTxt"); if (t) t.textContent = "초안을 만들지 못했어요. 잠시 후 다시 열어 주세요."; draftTried[ROOM] = false; });
   }
-  if ($("#seeNotes")) $("#seeNotes").onclick = async () => {
-    const { notes } = await api("GET", `/rooms/${ROOM}/notes`);
-    openLayer(`<div class="modal wide"><div class="row between"><h3 style="margin:0">팀원 의견</h3><button class="close" data-x>✕</button></div>
-      <p class="small muted" style="margin:6px 0 14px">자료마다 팀원이 남긴 의견이에요. 메시지를 확정할 때 참고하세요.</p>
-      ${notes.length ? notes.map((n) => `<div class="note"><div class="row"><span class="avatar">${initial(n.displayName)}</span><b class="small">${esc(n.displayName)}</b><span class="tiny">· ${esc(n.materialTitle)}</span></div>
-        <p class="small" style="margin:10px 0 0 38px">${esc(n.note)}</p></div>`).join("") : '<p class="small muted">아직 남긴 의견이 없어요.</p>'}</div>`);
-  };
+  if ($("#seeNotes")) $("#seeNotes").onclick = () => openDraftNotes(rerender);
   if ($("#saveKm")) $("#saveKm").onclick = async () => {
     const v = $("#km").value.trim(); if (!v) return toast("우리 팀의 주장을 써 주세요");
     DASH.keyMessage = await api("PUT", `/rooms/${ROOM}/key-message`, { keyMessage: v });
