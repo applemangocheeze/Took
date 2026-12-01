@@ -532,6 +532,7 @@ def _resolve(uri):
 
 
 GROUNDING_OK = True
+FIND_TRACE = {}
 
 
 def _bing_news(query):
@@ -628,6 +629,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
 {lst}"""], temperature=0)
             idx = [i for i in (pk.get("pick") or []) if isinstance(i, int) and 0 <= i < len(hits)]
             urls = [hits[i][0] for i in idx]
+        FIND_TRACE.update(queries=queries, hits=len(hits), picked=len(urls))
     seen, cand = set(exclude_urls), []
     for u in urls:
         key = u.split("#")[0]
@@ -637,6 +639,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     with ThreadPoolExecutor(6) as ex:
         infos = list(ex.map(lambda u: (u, extract_url(u)), cand[:8]))
     ok = [(u, i) for u, i in infos if len(i.get("text") or "") >= MIN_TEXT][:6]
+    FIND_TRACE.update(grounding=GROUNDING_OK, cand=len(cand), readable=len(ok))
     if not ok:
         return []
     body = "\n\n".join(f"[s{k + 1}] 제목: {i.get('title')}\n본문: {(i.get('text') or '')[:1800]}" for k, (u, i) in enumerate(ok))
@@ -667,7 +670,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
 
 def health():
     """AI 연결 확인 (키는 보여주지 않음): 짧은 요청 1번"""
-    info = {"model": MODEL, "fake": FAKE, "keySet": bool(os.environ.get("GEMINI_API_KEY")), "lastError": LAST_ERROR[:200]}
+    info = {"model": MODEL, "fake": FAKE, "keySet": bool(os.environ.get("GEMINI_API_KEY")), "lastError": LAST_ERROR[:200], "findTrace": FIND_TRACE}
     if FAKE or not info["keySet"]:
         return info
     t = time.time()
