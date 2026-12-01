@@ -367,3 +367,4 @@ button.me:hover { background: var(--field); }
 .del-zone { border-top: 1px solid var(--border); margin-top: 36px; padding-top: 20px; }
 .link.danger { color: var(--bad); font-size: 13px; font-weight: 600; }
 .btn.danger-btn { background: var(--bad); box-shadow: none; }
+.link.danger .ico-s { width: 15px; height: 15px; vertical-align: -3px; }

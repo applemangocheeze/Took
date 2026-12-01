@@ -52,6 +52,12 @@ app = FastAPI(title="Took API", version="0.4")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():                                   # 사파리 등은 사이트 맨 앞 주소의 아이콘을 먼저 찾음
+    from fastapi.responses import FileResponse
+    return FileResponse(os.path.join(WEB_DIR, "favicon.ico"), media_type="image/x-icon")
+
+
 if os.path.isdir(WEB_DIR):                       # 프론트 파일(web 폴더)이 있으면 /app 에서 바로 열림
     app.mount("/app", StaticFiles(directory=WEB_DIR, html=True), name="web")
 

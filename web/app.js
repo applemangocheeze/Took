@@ -164,6 +164,7 @@ const ICON = {
   folder: '<svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   check: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m8 11 2 2 4-4M20 20l-4-4"/></svg>',
   slide: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="m7 13 3-3 3 2 4-4M12 17v3M8 21h8"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
   users: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.5A6.5 6.5 0 0 1 21.5 20"/></svg>',
 };
 const collapsed = () => localStorage.getItem("took_side") === "closed";
@@ -757,7 +758,7 @@ async function openMaterial(id, editing = false) {
         <span class="tiny">${relTime(n.updatedAt)}</span><span class="grow"></span>
         ${n.isMine ? `<button class="icon-btn" data-edit title="수정">✎</button><button class="icon-btn" data-del title="삭제">⌫</button>` : ""}</div>
         <p class="small" style="margin:12px 0 0 38px">${esc(n.note)}</p></div>`).join("")}
-      <div class="del-zone" id="delZone"><button class="link danger" id="delM">🗑 이 자료 삭제하기</button></div>
+      <div class="del-zone" id="delZone"><button class="link danger" id="delM"><span class="ico-s">${ICON.trash}</span>이 자료 삭제하기</button></div>
     </div>`, { panel: true, onClose: () => route(true) });
   // 제목 고치기
   const ttlOpen = (on) => { $("#ttlView").classList.toggle("hidden", on); $("#ttlForm").classList.toggle("hidden", !on); if (on) { $("#ttlIn").focus(); $("#ttlIn").select(); } };
