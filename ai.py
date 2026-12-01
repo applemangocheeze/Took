@@ -604,6 +604,26 @@ def _gnews_url(gid):
 SEARCH_TRACE = {}
 
 
+def _same_title(a, b):
+    a, b = re.sub(r"\W", "", a), re.sub(r"\W", "", b)
+    if not a or not b:
+        return False
+    common = sum(1 for k in range(len(a) - 1) if a[k:k + 2] in b)
+    return common >= 0.6 * (len(a) - 1)
+
+
+def _real_url(hit):
+    """(주소, 제목) → 읽을 수 있는 기사 주소. 구글 뉴스 기사면 같은 제목을 다음 뉴스에서 찾고, 안 되면 구글 주소 풀기"""
+    u, title = hit
+    if not u.startswith("gnews:"):
+        return u
+    t = re.sub(r"\s+-\s+[^-]+$", "", title).strip()          # 끝의 ' - 언론사' 떼기
+    for du, dt in _daum_news(t)[:5]:
+        if _same_title(t, dt):
+            return du
+    return _gnews_url(u[6:])
+
+
 def _news_search(query):
     for name, fn in (("google", _gnews), ("bing", _bing_news), ("daum", _daum_news)):
         found = fn(query)
@@ -688,12 +708,10 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
                     continue
                 if 0 <= i < len(hits) and i not in idx:
                     idx.append(i)
-            urls = [hits[i][0] for i in idx]
-            if any(u.startswith("gnews:") for u in urls):
-                with ThreadPoolExecutor(6) as ex:
-                    urls = [u if not u.startswith("gnews:") else v for u, v in
-                            zip(urls, ex.map(lambda u: _gnews_url(u[6:]) if u.startswith("gnews:") else u, urls))]
-                urls = [u for u in urls if u and not u.startswith("gnews:")]
+            chosen = [hits[i] for i in idx]
+            with ThreadPoolExecutor(6) as ex:                # 구글 뉴스로 고른 기사 → 같은 제목의 다음 뉴스 기사로 읽기
+                urls = list(ex.map(_real_url, chosen))
+            urls = [u for u in urls if u]
         FIND_TRACE.update(queries=queries, hits=len(hits), picked=len(idx) if hits else 0, pickRaw=str(pk)[:120] if hits else "",
                           sample=[h[0][:60] for h in hits[:3]], sources=dict(SEARCH_TRACE), resolved=len(urls))
     seen, cand = set(exclude_urls), []
