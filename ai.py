@@ -618,9 +618,12 @@ def _real_url(hit):
     if not u.startswith("gnews:"):
         return u
     t = re.sub(r"\s+-\s+[^-]+$", "", title).strip()          # 끝의 ' - 언론사' 떼기
-    for du, dt in _daum_news(t)[:5]:
-        if _same_title(t, dt):
-            return du
+    short = re.sub(r"[\[\(].*?[\]\)]|[\"'“”‘’…·]", " ", t)       # 따옴표·괄호를 빼고 앞부분만으로 한 번 더
+    short = " ".join(short.split()[:6])
+    for q in dict.fromkeys([t, short]):
+        for du, dt in _daum_news(q)[:6]:
+            if _same_title(t, dt) or _same_title(short, dt):
+                return du
     return _gnews_url(u[6:])
 
 
