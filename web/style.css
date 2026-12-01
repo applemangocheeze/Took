@@ -350,3 +350,7 @@ body.board-drag .col.empty-col { display: flex; }
 .sug-list { max-height: 52vh; overflow: auto; }
 .sug-item { display: flex; align-items: center; gap: 12px; padding: 12px 4px; border-bottom: 1px solid var(--border); }
 .sug-item .num { color: var(--primary); font-weight: 800; width: 28px; }
+/* 12/1 피드백 */
+.grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 1100px) { .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ico-s.members { width: 15px; height: 15px; vertical-align: -3px; margin-right: 4px; }

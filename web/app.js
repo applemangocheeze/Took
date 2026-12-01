@@ -133,6 +133,7 @@ const ICON = {
   folder: '<svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   check: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m8 11 2 2 4-4M20 20l-4-4"/></svg>',
   slide: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="m7 13 3-3 3 2 4-4M12 17v3M8 21h8"/></svg>',
+  users: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.5A6.5 6.5 0 0 1 21.5 20"/></svg>',
 };
 const collapsed = () => localStorage.getItem("took_side") === "closed";
 function applySide() { document.body.classList.toggle("side-closed", collapsed()); }
@@ -159,7 +160,7 @@ function renderSidebar(active) {
     return;
   }
   const r = DASH.room;
-  const nav = [["", "dash", "대시보드"], ["materials", "folder", "자료함"], ["check", "check", "빈 곳 점검"], ["compose", "slide", "발표 구성"]];
+  const nav = [["", "dash", "대시보드"], ["materials", "folder", "자료함"], ["check", "check", "자료 점검"], ["compose", "slide", "발표 구성"]];
   sb.innerHTML = `<div class="logo-row"><a class="logo" href="#/"><i></i><span class="lbl">Took</span></a>${sideToggle()}</div>
     <a class="nav-back" href="#/" title="홈으로 돌아가기">← <span class="lbl">홈으로 돌아가기</span></a>
     <a class="proj-box" href="#/r/${ROOM}/settings" title="프로젝트 설정"><b class="lbl">${esc(r.title)}</b><span><span class="ico-s">${ICON.gear}</span><span class="lbl">프로젝트 설정</span></span></a>
@@ -260,7 +261,7 @@ function projCard(r) {
       ${r.isOwner ? `<button data-act="delete" class="danger">삭제하기</button>` : `<button data-act="leave">목록에서 빼기</button>`}</div>
     <h3>${esc(r.title)}</h3><p class="small muted" style="margin-top:8px">${esc(r.courseName || "")}</p>
     <div class="tags" style="margin:22px 0 18px"><span class="pill">${dday(r.dDay) || "마감 미정"}</span><span class="pill">${esc(r.stageLabel)}</span></div>
-    <div class="foot"><div class="small muted">${r.dueDate ? fmtDate(r.dueDate) + " 마감" : "마감 미정"}<br><span class="ico-s">👤</span> ${r.memberCount}</div><span>→</span></div></div>`;
+    <div class="foot"><div class="small muted">${r.dueDate ? fmtDate(r.dueDate) + " 마감" : "마감 미정"}<br><span class="ico-s members">${ICON.users}</span>${r.memberCount}</div><span>→</span></div></div>`;
 }
 async function enterDemo() {
   const nm = await askName();
@@ -471,6 +472,12 @@ function openAddMaterial(retryOf = null) {
     $$("[data-rmf]").forEach((b) => (b.onclick = () => { picked.splice(+b.dataset.rmf, 1); drawList(); }));
   };
   $("#amFile").onchange = (e) => { picked.push(...e.target.files); e.target.value = ""; drawList(); };
+  // 링크 하나를 붙여넣고 엔터 → 바로 등록 (메모는 엔터로 줄바꿈, Shift+엔터도 줄바꿈)
+  if ($("#amText")) $("#amText").onkeydown = (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    const t = e.target.value.trim();
+    if (/^https?:\/\/\S+$/.test(t) || picked.length) { e.preventDefault(); $("#amGo").click(); }
+  };
   $("#amGo").onclick = () => {
     const files = [...picked];
     if (files.length) return submitMaterial({ inputType: guessType(files), files, retryOf });
@@ -764,7 +771,7 @@ async function pageCheck(main) {
         <div><span class="pop-ico ok">✓</span><div><b class="small" style="color:var(--ok)">양호</b><p class="tiny" style="color:var(--text-2)">현재 점검에서 특별한 보완 항목이 발견되지 않음</p></div></div>
         <div><span class="pop-ico warn">!</span><div><b class="small" style="color:var(--warn)">확인 필요</b><p class="tiny" style="color:var(--text-2)">오래된 자료, 불명확한 출처 등 직접 확인할 내용이 있음</p></div></div>
         <div><span class="pop-ico bad">△</span><div><b class="small" style="color:var(--bad)">보완 필요</b><p class="tiny" style="color:var(--text-2)">자료 부족, 근거 부족, 관점 누락 등 조사를 추가해야 함</p></div></div></div></div>
-    <div class="grid3">${c.subtopics.map((s, i) => `<div class="status-card"><div class="row between"><span class="num">${String(i + 1).padStart(2, "0")}</span><span class="pill ${stateCls(s.state)}" style="width:76px;justify-content:center">${esc(s.state)}</span></div>
+    <div class="grid4">${c.subtopics.map((s, i) => `<div class="status-card"><div class="row between"><span class="num">${String(i + 1).padStart(2, "0")}</span><span class="pill ${stateCls(s.state)}" style="width:76px;justify-content:center">${esc(s.state)}</span></div>
       <b style="display:block;margin-top:14px">${esc(s.title)}</b><p class="small muted" style="margin:14px 0">자료 ${s.materialCount}건</p><p class="small muted">${esc(s.comment)}</p></div>`).join("")}</div>
     <h2 class="section-title" style="margin-top:36px">확인이 필요한 항목</h2>
     <p class="section-sub">AI가 제안한 부족한 부분을 확인하고, 팀원이 추가 조사 여부를 판단해요.</p>
