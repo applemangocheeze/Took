@@ -121,8 +121,9 @@ function askName() {
       } catch (e) { $("#lgErr").textContent = e.message; $("#nmOk").disabled = false; }
     };
     $("#nmOk").onclick = ok;
-    $("#nmIn").onkeydown = (e) => e.key === "Enter" && !e.isComposing && $("#pwIn").focus();
-    $("#pwIn").onkeydown = (e) => e.key === "Enter" && ok();
+    // 주의: 핸들러가 false를 돌려주면 브라우저가 글자 입력을 막음 → 꼭 { } 로 감싸기
+    $("#nmIn").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) $("#pwIn").focus(); };
+    $("#pwIn").onkeydown = (e) => { if (e.key === "Enter") ok(); };
     (store.name ? $("#pwIn") : $("#nmIn")).focus();
   });
 }
