@@ -359,3 +359,5 @@ body.board-drag .col.empty-col { display: flex; }
 .logo i { background: url("logo.svg") center / contain no-repeat; border-radius: 0; }
 button.me { width: 100%; text-align: left; border-radius: 10px; cursor: pointer; }
 button.me:hover { background: var(--field); }
+.badge.logo-badge svg { width: 26px; height: 30px; display: block; }
+.badge.logo-badge { display: flex; align-items: center; justify-content: center; }

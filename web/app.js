@@ -91,11 +91,14 @@ function progressModal(title, sub, foot = "AI 정리 중 · · ·") {
   $("#layer").onclick = null;
 }
 
+// 로고(자료 점검 아이콘)의 문서 선만 — 배경 없이 진한 주황 선으로
+const LOGO_LINES = `<svg viewBox="20 15 45 53" fill="none" stroke="#F46B45" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M62 31V30L50 18H23V65H62V31ZM50 18V31H62M31 38H50M31 56H50"/><path d="M32 47H33.2M49 47H47.8M39.3 47H41.7"/></svg>`;
 // ── 들어가기: 이름 + 비밀번호 (when2meet처럼 — 처음이면 만들어지고, 다른 기기에서도 같은 걸로 들어옴) ──
 function askName() {
   return new Promise((resolve) => {
     if (store.token && store.name) return resolve(store.name);
-    openLayer(`<div class="modal"><div class="badge">✎</div><h3>Took 들어가기</h3>
+    openLayer(`<div class="modal"><div class="badge logo-badge">${LOGO_LINES}</div><h3>Took 들어가기</h3>
       <p class="muted small">처음이면 이 이름과 비밀번호로 새로 만들어져요.<br>다른 기기에서도 같은 이름·비밀번호로 들어오면 내 프로젝트가 그대로 보여요.</p>
       <input class="input" id="nmIn" placeholder="이름 (예: 박서연)" value="${esc(store.name)}" maxlength="20" autocomplete="username" style="margin:20px 0 10px;text-align:center">
       <input class="input" id="pwIn" type="password" placeholder="비밀번호 (4자 이상)" autocomplete="current-password" style="margin:0 0 8px;text-align:center">
