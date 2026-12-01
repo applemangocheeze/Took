@@ -627,9 +627,18 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
 아래 기사 제목 중 이 소주제와 직접 관련 있는 것만 관련 높은 순으로 최대 7개 번호를 골라라. 관련 없으면 빼라.
 형식: {{"pick": [0, 3]}}
 {lst}"""], temperature=0)
-            idx = [i for i in (pk.get("pick") or []) if isinstance(i, int) and 0 <= i < len(hits)]
-            urls = [hits[i][0] for i in idx]
-        FIND_TRACE.update(queries=queries, hits=len(hits), picked=len(urls))
+            raw = pk.get("pick") if isinstance(pk, dict) else pk
+            idx = []
+            for i in (raw if isinstance(raw, list) else []):
+                try:
+                    i = int(str(i).strip().rstrip("."))
+                except ValueError:
+                    continue
+                if 0 <= i < len(hits) and i not in idx:
+                    idx.append(i)
+            urls = [hits[i][0] for i in idx] or [h[0] for h in hits[:6]]   # 고르기가 실패하면 상위 기사로
+        FIND_TRACE.update(queries=queries, hits=len(hits), picked=len(idx) if hits else 0, pickRaw=str(pk)[:120] if hits else "",
+                          sample=[h[0][:60] for h in hits[:3]])
     seen, cand = set(exclude_urls), []
     for u in urls:
         key = u.split("#")[0]
