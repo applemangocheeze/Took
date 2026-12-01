@@ -91,6 +91,11 @@ def page_date(html, url=""):
         d = _norm_date(_meta(html, name))
         if d:
             return d
+    rd = _meta(html, "og:regDate")                   # 다음 뉴스: 20261020084655
+    if re.fullmatch(r"\d{14}", rd or ""):
+        d = _norm_date(f"{rd[:4]}-{rd[4:6]}-{rd[6:8]}")
+        if d:
+            return d
     for pat in (r'"datePublished"\s*:\s*"([^"]+)"', r'itemprop=["\']datePublished["\'][^>]*content=["\']([^"\']+)',
                 r'data-date-time=["\']([^"\']+)', r'<time[^>]+datetime=["\']([^"\']+)'):
         m = re.search(pat, html, re.I)
@@ -223,6 +228,8 @@ def _publisher(html, url=""):
     m = NAVER_PRESS.search(html) if "naver.com" in url else None
     if m:
         return (m.group(1) or m.group(2) or "").strip()
+    if "daum.net" in url and _meta(html, "og:article:author"):     # 다음 뉴스: 실제 언론사 이름
+        return _meta(html, "og:article:author").strip()
     for name in ("og:site_name", "article:publisher", "twitter:site", "author"):
         v = _meta(html, name)
         if v and not v.startswith("http"):
@@ -524,6 +531,24 @@ def _resolve(uri):
     return uri
 
 
+GROUNDING_OK = True
+
+
+def _daum_news(query):
+    """다음 뉴스 검색 결과의 기사 주소 (정확도순 상위 5개)"""
+    try:
+        from urllib.parse import quote
+        html = requests.get(f"https://search.daum.net/search?w=news&sort=accuracy&q={quote(query)}", headers=HEADERS, timeout=TIMEOUT).text
+    except Exception:
+        return []
+    out = []
+    for tag in re.findall(r"<a\b[^>]*tit_main[^>]*>", html):
+        m = re.search(r'href="(https?://[^"]+)"', tag)
+        if m and m.group(1) not in out:
+            out.append(m.group(1).replace("http://v.daum.net", "https://v.daum.net"))
+    return out[:5]
+
+
 def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want=3):
     """→ [{url,title,publisher,publishedAt,sourceType,summary[3],why,body}]  (팀이 '담기'를 눌러야 자료함에 들어감)"""
     if FAKE:
@@ -539,23 +564,30 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
 찾아볼 방향: {lead_txt}
 구글 검색으로 이 빈 곳을 채울 한국어 자료를 찾아라. 최근 3년 이내의 언론 기사, 학술 논문, 공공기관 자료를 우선하고 블로그·홍보글은 제외한다.
 찾은 자료마다 '제목 | 출처 | 어떤 빈 곳을 채우는지'를 한 줄씩 5개 적어라."""
-    cfg = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.2)
-    resp = None
-    for wait in [5, 15, None]:
+    urls = []
+    global GROUNDING_OK, LAST_ERROR
+    if GROUNDING_OK:                                 # 1순위: 구글 검색 연결 (유료 키에서만 됨)
         try:
+            cfg = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.2)
             resp = client().models.generate_content(model=MODEL, contents=[prompt], config=cfg)
-            break
+            gm = resp.candidates[0].grounding_metadata if resp and resp.candidates else None
+            uris = [ch.web.uri for ch in (getattr(gm, "grounding_chunks", None) or []) if getattr(ch, "web", None) and ch.web.uri]
+            with ThreadPoolExecutor(6) as ex:
+                urls = list(ex.map(_resolve, uris[:10]))
         except Exception as e:
-            global LAST_ERROR
-            LAST_ERROR = f"find_sources {type(e).__name__}: {str(e)[:300]}"
-            print("[자료 찾기 오류]", LAST_ERROR, flush=True)
-            if wait and any(c in str(e) for c in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED")):
-                time.sleep(wait); continue
-            raise
-    gm = resp.candidates[0].grounding_metadata if resp and resp.candidates else None
-    uris = [ch.web.uri for ch in (getattr(gm, "grounding_chunks", None) or []) if getattr(ch, "web", None) and ch.web.uri]
-    with ThreadPoolExecutor(6) as ex:
-        urls = list(ex.map(_resolve, uris[:10]))
+            LAST_ERROR = f"find_sources grounding {type(e).__name__}: {str(e)[:200]}"
+            print("[자료 찾기] 구글 검색 연결 안 됨 → 뉴스 검색으로", LAST_ERROR, flush=True)
+            if any(c in str(e) for c in ("429", "RESOURCE_EXHAUSTED", "not available", "PERMISSION", "400")):
+                GROUNDING_OK = False
+    if not urls:                                     # 2순위: AI가 검색어를 만들고 → 다음(Daum) 뉴스 검색 결과를 읽음
+        qd, _ = ask_json([f"""대학생 팀플 발표 주제 "{topic}"의 소주제 "{subtopic}"에 근거가 부족하다. 부족한 이유: {reason}
+찾아볼 방향: {lead_txt}
+이 빈 곳을 채울 뉴스 기사를 찾기 위한 한국어 검색어 3개를 만들어라 (각 2~5단어, 서로 다른 관점).
+형식: {{"queries": ["...", "...", "..."]}}"""], temperature=0)
+        queries = [q for q in (qd.get("queries") or []) if isinstance(q, str)][:3] or [f"{topic} {subtopic}"]
+        with ThreadPoolExecutor(3) as ex:
+            for found in ex.map(_daum_news, queries):
+                urls += found
     seen, cand = set(exclude_urls), []
     for u in urls:
         key = u.split("#")[0]
