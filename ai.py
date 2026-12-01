@@ -578,9 +578,17 @@ def _gnews(query):
 def _gnews_url(gid):
     """구글 뉴스 기사 id → 실제 언론사 기사 주소"""
     try:
-        page = requests.get(f"https://news.google.com/rss/articles/{gid}", headers=HEADERS, timeout=TIMEOUT).text
-        sg = re.search(r'data-n-a-sg="([^"]+)"', page).group(1)
-        ts = re.search(r'data-n-a-ts="([^"]+)"', page).group(1)
+        sg = ts = None
+        for pg in (f"https://news.google.com/articles/{gid}?hl=ko&gl=KR&ceid=KR:ko",
+                   f"https://news.google.com/rss/articles/{gid}?hl=ko&gl=KR&ceid=KR:ko"):
+            page = requests.get(pg, headers=HEADERS, cookies={"CONSENT": "YES+"}, timeout=TIMEOUT).text
+            m1, m2 = re.search(r'data-n-a-sg="([^"]+)"', page), re.search(r'data-n-a-ts="([^"]+)"', page)
+            if m1 and m2:
+                sg, ts = m1.group(1), m2.group(1)
+                break
+        if not sg:
+            SEARCH_TRACE["gnewsErr"] = f"no sg (page {len(page)})"
+            return ""
         inner = json.dumps(["garturlreq", [["X", "X", ["X", "X"], None, None, 1, 1, "US:en", None, 1, None, None, None, None, None, 0, 1],
                                            "X", "X", 1, [1, 1, 1], 1, 1, None, 0, 0, None, 0], gid, int(ts), sg])
         r = requests.post("https://news.google.com/_/DotsSplashUi/data/batchexecute",
@@ -588,7 +596,8 @@ def _gnews_url(gid):
                           headers={**HEADERS, "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"}, timeout=TIMEOUT)
         body = r.text.split("\n\n", 1)[1]
         return json.loads(json.loads(body)[0][2])[1]
-    except Exception:
+    except Exception as e:
+        SEARCH_TRACE["gnewsErr"] = f"{type(e).__name__}: {str(e)[:80]} / {getattr(locals().get('r'), 'status_code', '')}"
         return ""
 
 
