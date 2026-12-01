@@ -535,18 +535,21 @@ GROUNDING_OK = True
 
 
 def _daum_news(query):
-    """다음 뉴스 검색 결과의 기사 주소 (정확도순 상위 5개)"""
+    """다음 뉴스 검색 결과 → [(기사 주소, 제목)] (다음에 실린 기사만: 언론사·날짜를 정확히 읽을 수 있음)"""
     try:
         from urllib.parse import quote
-        html = requests.get(f"https://search.daum.net/search?w=news&sort=accuracy&q={quote(query)}", headers=HEADERS, timeout=TIMEOUT).text
+        html = requests.get(f"https://search.daum.net/search?w=news&q={quote(query)}", headers=HEADERS, timeout=TIMEOUT).text
     except Exception:
         return []
     out = []
-    for tag in re.findall(r"<a\b[^>]*tit_main[^>]*>", html):
-        m = re.search(r'href="(https?://[^"]+)"', tag)
-        if m and m.group(1) not in out:
-            out.append(m.group(1).replace("http://v.daum.net", "https://v.daum.net"))
-    return out[:5]
+    for m in re.finditer(r"<a\b([^>]*tit_main[^>]*)>(.*?)</a>", html, re.S):
+        h = re.search(r'href="(https?://v\.daum\.net/v/\d+)"', m.group(1))
+        if h:
+            u = h.group(1).replace("http://", "https://")
+            t = re.sub(r"<[^>]+>|&[a-z#0-9]+;", "", m.group(2)).strip()
+            if u not in [x[0] for x in out]:
+                out.append((u, t))
+    return out[:10]
 
 
 def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want=3):
@@ -582,12 +585,22 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     if not urls:                                     # 2순위: AI가 검색어를 만들고 → 다음(Daum) 뉴스 검색 결과를 읽음
         qd, _ = ask_json([f"""대학생 팀플 발표 주제 "{topic}"의 소주제 "{subtopic}"에 근거가 부족하다. 부족한 이유: {reason}
 찾아볼 방향: {lead_txt}
-이 빈 곳을 채울 뉴스 기사를 찾기 위한 한국어 검색어 3개를 만들어라 (각 2~5단어, 서로 다른 관점).
-형식: {{"queries": ["...", "...", "..."]}}"""], temperature=0)
-        queries = [q for q in (qd.get("queries") or []) if isinstance(q, str)][:3] or [f"{topic} {subtopic}"]
-        with ThreadPoolExecutor(3) as ex:
+이 빈 곳을 채울 뉴스 기사를 찾기 위한 한국어 검색어 4개를 만들어라.
+뉴스 검색창에 넣을 짧은 검색어로, 각 2~3단어, 핵심 명사 위주(예: "팝업스토어 폐점", "팝업스토어 피로감"), 서로 다른 관점.
+형식: {{"queries": ["...", "...", "...", "..."]}}"""], temperature=0)
+        queries = [q for q in (qd.get("queries") or []) if isinstance(q, str)][:4] or [f"{topic} {subtopic}"]
+        hits = []
+        with ThreadPoolExecutor(4) as ex:
             for found in ex.map(_daum_news, queries):
-                urls += found
+                hits += [h for h in found if h[0] not in [x[0] for x in hits] and h[0] not in exclude_urls]
+        if hits:                                     # 제목만 보고 관련 있는 기사부터 고르기 (본문을 다 읽기 전에 거름)
+            lst = "\n".join(f"{k}. {t}" for k, (u, t) in enumerate(hits))
+            pk, _ = ask_json([f"""발표 주제 "{topic}", 소주제 "{subtopic}"의 빈 곳({reason})을 채울 뉴스를 고른다.
+아래 기사 제목 중 이 소주제와 직접 관련 있는 것만 관련 높은 순으로 최대 6개 번호를 골라라. 관련 없으면 빼라.
+형식: {{"pick": [0, 3]}}
+{lst}"""], temperature=0)
+            idx = [i for i in (pk.get("pick") or []) if isinstance(i, int) and 0 <= i < len(hits)]
+            urls = [hits[i][0] for i in idx]
     seen, cand = set(exclude_urls), []
     for u in urls:
         key = u.split("#")[0]
