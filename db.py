@@ -44,10 +44,13 @@ def to_text(items) -> str:
     return json.dumps(list(items or []), ensure_ascii=False)
 
 
-class User(SQLModel, table=True):                 # 카카오 로그인한 사람 (방 만든 사람만)
+class User(SQLModel, table=True):                 # 계정: 이름 + 비밀번호 (when2meet처럼, 이름은 겹치면 안 됨)
     id: str = Field(default_factory=lambda: new_id("u"), primary_key=True)
     kakaoId: Optional[str] = Field(default=None, unique=True)
-    nickname: str = ""
+    nickname: str = ""                           # 화면에 보일 이름
+    loginName: str = Field(default="", index=True)   # 겹침 검사용 (앞뒤 공백·대소문자 정리)
+    pwHash: str = ""                             # 비밀번호는 그대로 저장하지 않음 (salt$pbkdf2)
+    token: str = ""                              # 이 계정으로 들어온 기기들이 함께 쓰는 열쇠
 
 
 class Room(SQLModel, table=True):                 # 팀플방

@@ -16,6 +16,9 @@ const HEADLINE = {
 const store = {
   get name() { return localStorage.getItem("took_name") || ""; },
   set name(v) { localStorage.setItem("took_name", v); },
+  get token() { return localStorage.getItem("took_token") || ""; },
+  set token(v) { localStorage.setItem("took_token", v); },
+  logout() { ["took_token", "took_name", "took_members"].forEach((k) => localStorage.removeItem(k)); },
   get members() { try { return JSON.parse(localStorage.getItem("took_members") || "{}"); } catch { return {}; } },
   setMember(roomId, memberId) { const m = store.members; m[roomId] = memberId; localStorage.setItem("took_members", JSON.stringify(m)); },
   removeMember(roomId) { const m = store.members; delete m[roomId]; localStorage.setItem("took_members", JSON.stringify(m)); },
@@ -28,6 +31,7 @@ async function api(method, path, body, isForm = false) {
   const headers = {};
   const mid = ROOM && store.members[ROOM];
   if (mid) headers["X-Member-Id"] = mid;
+  if (store.token) headers["X-User-Token"] = store.token;
   if (body && !isForm) headers["Content-Type"] = "application/json";
   const res = await fetch(path, { method, headers, body: body ? (isForm ? body : JSON.stringify(body)) : undefined });
   const data = await res.json().catch(() => ({}));
@@ -87,20 +91,43 @@ function progressModal(title, sub, foot = "AI 정리 중 · · ·") {
   $("#layer").onclick = null;
 }
 
-// ── 이름 (로그인 대신) ──
+// ── 들어가기: 이름 + 비밀번호 (when2meet처럼 — 처음이면 만들어지고, 다른 기기에서도 같은 걸로 들어옴) ──
 function askName() {
   return new Promise((resolve) => {
-    if (store.name) return resolve(store.name);
-    openLayer(`<div class="modal"><div class="badge">✎</div><h3>Took에서 쓸 이름</h3>
-      <p class="muted small">팀원에게 보일 이름이에요. 로그인 없이 이 브라우저에 저장돼요.</p>
-      <input class="input" id="nmIn" placeholder="예: 박서연" style="margin:20px 0 14px;text-align:center">
-      <button class="btn block" id="nmOk">시작하기</button></div>`);
+    if (store.token && store.name) return resolve(store.name);
+    openLayer(`<div class="modal"><div class="badge">✎</div><h3>Took 들어가기</h3>
+      <p class="muted small">처음이면 이 이름과 비밀번호로 새로 만들어져요.<br>다른 기기에서도 같은 이름·비밀번호로 들어오면 내 프로젝트가 그대로 보여요.</p>
+      <input class="input" id="nmIn" placeholder="이름 (예: 박서연)" value="${esc(store.name)}" maxlength="20" autocomplete="username" style="margin:20px 0 10px;text-align:center">
+      <input class="input" id="pwIn" type="password" placeholder="비밀번호 (4자 이상)" autocomplete="current-password" style="margin:0 0 8px;text-align:center">
+      <p class="tiny" id="lgErr" style="color:var(--bad);min-height:18px;margin:0 0 6px"></p>
+      <button class="btn block" id="nmOk">들어가기</button>
+      <p class="tiny" style="margin-top:12px">이름은 다른 사람과 겹칠 수 없어요. 비밀번호를 잊지 않게 해 주세요.</p></div>`);
     $("#layer").onclick = null;
-    const ok = () => { const v = $("#nmIn").value.trim(); if (!v) return; store.name = v; closeLayerQuiet(); resolve(v); };
+    const ok = async () => {
+      const name = $("#nmIn").value.trim(), password = $("#pwIn").value;
+      if (!name) return ($("#lgErr").textContent = "이름을 적어 주세요");
+      if (password.length < 4) return ($("#lgErr").textContent = "비밀번호는 4자 이상으로 적어 주세요");
+      $("#nmOk").disabled = true;
+      try {
+        const r = await api("POST", "/auth", { name, password, memberIds: Object.values(store.members).filter(Boolean) });
+        store.token = r.token; store.name = r.name;
+        r.memberships.forEach((m) => store.setMember(m.roomId, m.memberId));
+        $$("[data-me]").forEach((el) => (el.innerHTML = `<span class="avatar">${initial(r.name)}</span><span class="lbl">${esc(r.name)}</span>`));
+        closeLayerQuiet(); toast(r.isNew ? `환영해요, ${r.name} 님! 계정을 만들었어요` : `다시 오셨네요, ${r.name} 님`);
+        resolve(r.name);
+      } catch (e) { $("#lgErr").textContent = e.message; $("#nmOk").disabled = false; }
+    };
     $("#nmOk").onclick = ok;
-    $("#nmIn").onkeydown = (e) => e.key === "Enter" && ok();
-    $("#nmIn").focus();
+    $("#nmIn").onkeydown = (e) => e.key === "Enter" && !e.isComposing && $("#pwIn").focus();
+    $("#pwIn").onkeydown = (e) => e.key === "Enter" && ok();
+    (store.name ? $("#pwIn") : $("#nmIn")).focus();
   });
+}
+function askLogout() {
+  openLayer(`<div class="modal"><div class="badge">↩</div><h3>로그아웃할까요?</h3>
+    <p class="muted small">${esc(store.name)} 님의 이름과 비밀번호로 언제든 다시 들어올 수 있어요.</p>
+    <div class="row" style="justify-content:center;margin-top:24px"><button class="btn" id="loOk" style="width:140px">로그아웃</button><button class="btn ghost" data-x style="width:90px">취소</button></div></div>`);
+  $("#loOk").onclick = () => { store.logout(); location.hash = "#/"; location.reload(); };
 }
 
 // ── 실시간 공유 (웹소켓) ──
@@ -154,8 +181,9 @@ function renderSidebar(active) {
       <nav class="nav"><a href="#/" class="${active === "home" ? "on" : ""}" title="홈"><span class="ico">${ICON.home}</span><span class="lbl">홈</span></a>
       <a href="#/new" class="${active === "new" ? "on" : ""}" title="새 프로젝트"><span class="ico">${ICON.plus}</span><span class="lbl">새 프로젝트</span></a></nav>
       <div class="side-bottom"><nav class="nav">${soon("search", "검색")}${soon("bell", "알림함")}${soon("gear", "설정")}${soon("help", "도움말")}</nav>
-        <div class="me"><span class="avatar">${initial(store.name)}</span><span class="lbl">${esc(store.name || "내 프로필")}</span></div></div>`;
+        <button class="me" data-me title="로그아웃"><span class="avatar">${initial(store.name)}</span><span class="lbl">${esc(store.name || "내 프로필")}</span></button></div>`;
     $$("[data-soon]", sb).forEach((a) => (a.onclick = () => toast("다음 버전에서 제공할 기능이에요")));
+    $$("[data-me]", sb).forEach((b) => (b.onclick = askLogout));
     bindSideToggle();
     return;
   }
@@ -212,7 +240,8 @@ async function pageHome(main) {
   await askName();
   renderSidebar("home");
   const ids = Object.values(store.members).filter(Boolean);
-  const { rooms } = ids.length ? await api("POST", "/my-rooms", { memberIds: ids }) : { rooms: [] };
+  const { rooms } = await api("POST", "/my-rooms", { memberIds: ids });
+  rooms.forEach((r) => !store.members[r.roomId] && store.setMember(r.roomId, r.memberId));   // 다른 기기에서 들어간 방도
   main.innerHTML = `
     <div class="page-head" style="margin-top:40px">
       <div><h1 class="title">안녕하세요, <em>${esc(store.name)}</em> 님!</h1>
@@ -374,6 +403,7 @@ async function copyText(t) {
   catch { const i = $("#inv"); if (i) { i.select(); document.execCommand("copy"); toast("링크를 복사했어요"); } }
 }
 async function pageJoin(main, code) {
+  await askName();
   const info = await api("GET", `/join/${code}`);
   if (store.members[info.roomId]) return go(`#/r/${info.roomId}`);
   main.innerHTML = `
@@ -383,13 +413,11 @@ async function pageJoin(main, code) {
       <div class="card" style="margin-top:24px;padding:26px">
         <h3 style="font-size:17px">프로젝트에 참여하기</h3>
         <p class="small muted" style="margin:6px 0 18px">함께하는 팀원 · ${info.members.map((m) => esc(m.displayName)).join(", ")}</p>
-        <label class="field"><span>이름</span><input class="input soft" id="jn" value="${esc(store.name)}" placeholder="팀원에게 보일 이름"></label>
+        <div class="my-task" style="margin-bottom:18px"><span class="avatar">${initial(store.name)}</span><b>${esc(store.name)}</b><span class="small muted">(으)로 참여해요</span></div>
         <button class="btn block" id="jb">참여하기 →</button>
       </div></div>`;
   $("#jb").onclick = async () => {
-    const nm = $("#jn").value.trim(); if (!nm) return toast("이름을 적어 주세요");
-    store.name = nm;
-    const r = await api("POST", `/join/${code}`, { displayName: nm });
+    const r = await api("POST", `/join/${code}`, { displayName: store.name });
     store.setMember(r.roomId, r.memberId);
     go(`#/r/${r.roomId}`);
   };

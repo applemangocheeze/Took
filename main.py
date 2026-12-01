@@ -13,6 +13,9 @@
   홈            GET /rooms/{id}/dashboard,  실시간  WS /ws/rooms/{id}
 """
 import asyncio
+import hashlib
+import hmac
+import secrets
 import json
 import os
 import threading
@@ -31,7 +34,7 @@ from sqlmodel import Session, select
 import ai
 import seed
 from db import (CheckIssue, Material, MaterialFile, MaterialNote, Member, OutlineItem, OutlineMaterial, Room,
-                Subtopic, SubtopicAssignee, get_session, init_db, to_list, to_text)
+                Subtopic, SubtopicAssignee, User, get_session, init_db, to_list, to_text)
 
 # ── 점검 기준 (가설 · 테스트②로 확정 예정) ─────────────────
 MIN_COUNT = 2                                   # 완료 자료 2건 이상
@@ -170,12 +173,79 @@ class RoomIn(BaseModel):
     ownerName: str                               # 카카오 로그인 대신 이름으로
 
 
+# ════════════════════════════════════════════════════════
+# 계정: 이름 + 비밀번호 (when2meet처럼 — 처음이면 만들고, 있으면 들어가기)
+# ════════════════════════════════════════════════════════
+def norm_name(n):
+    return " ".join((n or "").split()).lower()
+
+
+def hash_pw(pw, salt=None):
+    salt = salt or secrets.token_hex(8)
+    return salt + "$" + hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 120_000).hex()
+
+
+def check_pw(pw, stored):
+    salt, _, _h = (stored or "").partition("$")
+    return bool(salt) and hmac.compare_digest(hash_pw(pw, salt), stored)
+
+
+def current_user(s, token):
+    if not token:
+        return None
+    return s.exec(select(User).where(User.token == token)).first()
+
+
+def memberships(s, user):
+    out = {}
+    for m in s.exec(select(Member).where(Member.userId == user.id).order_by(Member.joinedAt)).all():
+        if s.get(Room, m.roomId):
+            out.setdefault(m.roomId, m.id)
+    return [{"roomId": r, "memberId": m} for r, m in out.items()]
+
+
+class AuthIn(BaseModel):
+    name: str
+    password: str
+    memberIds: List[str] = []                    # 이 브라우저에 있던 예전 참여 정보 → 계정에 붙이기
+
+
+@app.post("/auth", summary="이름+비밀번호로 들어가기 (처음 쓰는 이름이면 새로 만들기)")
+def auth(body: AuthIn, s: Session = Depends(get_session)):
+    name = " ".join(body.name.split())
+    if not name or len(name) > 20:
+        err(400, "bad_name", "이름은 1~20자로 적어 주세요")
+    if len(body.password) < 4:
+        err(400, "bad_password", "비밀번호는 4자 이상으로 적어 주세요")
+    user = s.exec(select(User).where(User.loginName == norm_name(name))).first()
+    is_new = user is None
+    if is_new:
+        user = User(nickname=name, loginName=norm_name(name), pwHash=hash_pw(body.password), token=secrets.token_urlsafe(24))
+        s.add(user); s.flush()
+    elif not check_pw(body.password, user.pwHash):
+        err(401, "wrong_password", "이미 있는 이름이에요. 비밀번호가 맞는지 확인하거나, 처음이라면 다른 이름을 써 주세요")
+    for mid in dict.fromkeys(body.memberIds):        # 이 브라우저에서 쓰던 방들을 내 계정으로
+        m = s.get(Member, mid)
+        if m and not m.userId:
+            m.userId = user.id; s.add(m)
+    s.commit()
+    return {"token": user.token, "name": user.nickname, "isNew": is_new, "memberships": memberships(s, user)}
+
+
+@app.get("/me", summary="내 계정 · 참여한 프로젝트 (다른 기기에서도 같은 목록)")
+def me(s: Session = Depends(get_session), x_user_token: str = Header(None)):
+    user = current_user(s, x_user_token) or err(401, "need_login", "다시 들어와 주세요")
+    return {"name": user.nickname, "memberships": memberships(s, user)}
+
+
 @app.post("/rooms", summary="새 프로젝트 만들기 (발표 주제·강의명·마감일·안내문)")
-def create_room(body: RoomIn, s: Session = Depends(get_session)):
+def create_room(body: RoomIn, s: Session = Depends(get_session), x_user_token: str = Header(None)):
     room = Room(title=body.title.strip(), topic=body.title.strip(), courseName=body.courseName.strip(),
                 guideText=body.guideText, dueDate=body.dueDate)
     s.add(room); s.flush()
-    owner = Member(roomId=room.id, displayName=body.ownerName.strip() or "나", role="방 만든 사람")
+    user = current_user(s, x_user_token)
+    owner = Member(roomId=room.id, displayName=(user.nickname if user else body.ownerName.strip()) or "나", role="방 만든 사람",
+                   userId=user.id if user else None)
     s.add(owner); s.commit()
     return {"roomId": room.id, "inviteCode": room.inviteCode, "memberId": owner.id}
 
@@ -354,12 +424,18 @@ class DemoIn(BaseModel):
 
 
 @app.post("/demo/enter", summary="데모 프로젝트 둘러보기 (이름만 넣으면 데모 방에 팀원으로 입장)")
-def demo_enter(body: DemoIn = DemoIn(), s: Session = Depends(get_session)):
+def demo_enter(body: DemoIn = DemoIn(), s: Session = Depends(get_session), x_user_token: str = Header(None)):
     room = s.exec(select(Room).where(Room.isDemo == True)).first()  # noqa: E712
     if not room:
         seed.seed_demo()
         room = s.exec(select(Room).where(Room.isDemo == True)).first()  # noqa: E712
-    m = Member(roomId=room.id, displayName=body.displayName.strip() or "체험 사용자")
+    user = current_user(s, x_user_token)
+    if user:
+        old = s.exec(select(Member).where(Member.roomId == room.id, Member.userId == user.id)).first()
+        if old:
+            return {"roomId": room.id, "memberId": old.id, "title": room.title}
+    m = Member(roomId=room.id, displayName=(user.nickname if user else body.displayName.strip()) or "체험 사용자",
+               userId=user.id if user else None)
     s.add(m); s.commit()
     hub.notify(room.id, "members")
     return {"roomId": room.id, "memberId": m.id, "title": room.title}
@@ -387,13 +463,17 @@ class MyRoomsIn(BaseModel):
 
 
 @app.post("/my-rooms", summary="홈: 참여 프로젝트 목록 (브라우저에 저장된 memberId로 찾음)")
-def my_rooms(body: MyRoomsIn, s: Session = Depends(get_session)):
+def my_rooms(body: MyRoomsIn, s: Session = Depends(get_session), x_user_token: str = Header(None)):
     out = []
-    for mid in dict.fromkeys(body.memberIds):
+    user = current_user(s, x_user_token)
+    ids = list(body.memberIds) + ([x["memberId"] for x in memberships(s, user)] if user else [])
+    seen = set()
+    for mid in dict.fromkeys(ids):
         m = s.get(Member, mid)
         room = s.get(Room, m.roomId) if m else None
-        if not room:
+        if not room or room.id in seen:
             continue
+        seen.add(room.id)
         st = stage_of(s, room)
         out.append({"roomId": room.id, "memberId": m.id, "title": room.title, "courseName": room.courseName,
                     "dueDate": room.dueDate, "dDay": d_day(room), "stage": st, "stageLabel": STEPS[st - 1],
@@ -408,11 +488,17 @@ class JoinIn(BaseModel):
 
 
 @app.post("/join/{inviteCode}", summary="초대 링크로 입장 (이름만)")
-def join(inviteCode: str, body: JoinIn, s: Session = Depends(get_session)):
+def join(inviteCode: str, body: JoinIn, s: Session = Depends(get_session), x_user_token: str = Header(None)):
     room = s.exec(select(Room).where(Room.inviteCode == inviteCode)).first()
     if not room:
         err(404, "room_not_found", "링크가 만료됐어요")
-    m = Member(roomId=room.id, displayName=body.displayName.strip() or "팀원")
+    user = current_user(s, x_user_token)
+    if user:                                     # 이미 참여한 사람은 그대로 들어가기 (다른 기기에서 와도)
+        old = s.exec(select(Member).where(Member.roomId == room.id, Member.userId == user.id)).first()
+        if old:
+            return {"roomId": room.id, "memberId": old.id, "title": room.title}
+    m = Member(roomId=room.id, displayName=(user.nickname if user else body.displayName.strip()) or "팀원",
+               userId=user.id if user else None)
     s.add(m); s.commit()
     hub.notify(room.id, "members")
     return {"roomId": room.id, "memberId": m.id, "title": room.title}
