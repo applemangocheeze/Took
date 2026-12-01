@@ -508,6 +508,91 @@ def suggest_outline(topic, key_message, subtopics, materials):
     return out
 
 
+# ── Pro: 빈 곳을 채울 근거 자료 찾아오기 (구글 검색 → 본문 읽기 → 요약·추천 이유) ──
+SKIP_HOSTS = ("blog.naver.com", "m.blog.naver.com", "tistory.com", "brunch.co.kr", "velog.io", "post.naver.com",
+              "youtube.com", "youtu.be", "instagram.com", "facebook.com", "namu.wiki")
+
+
+def _resolve(uri):
+    """검색 결과 주소(구글 중계 주소)를 실제 기사 주소로"""
+    try:
+        r = requests.get(uri, headers=HEADERS, timeout=TIMEOUT, allow_redirects=False)
+        if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+            return r.headers["Location"]
+    except Exception:
+        pass
+    return uri
+
+
+def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want=3):
+    """→ [{url,title,publisher,publishedAt,sourceType,summary[3],why,body}]  (팀이 '담기'를 눌러야 자료함에 들어감)"""
+    if FAKE:
+        return [{"url": f"https://example.com/news/{i}", "title": f"가짜 근거 기사 {i}", "publisher": "가짜일보", "publishedAt": "2025-05-0" + str(i),
+                 "sourceType": "언론", "summary": ["첫째 줄", "둘째 줄", "셋째 줄"], "why": f"'{subtopic}'의 빈 곳을 채워요",
+                 "body": "가짜 본문입니다. " * 30} for i in range(1, want + 1)]
+    from concurrent.futures import ThreadPoolExecutor
+    from google.genai import types
+    lead_txt = "; ".join(f"{l.get('title')}({l.get('hint')})" for l in (leads or []) if isinstance(l, dict))
+    prompt = f"""대학생 팀플 발표 주제 "{topic}"의 소주제 "{subtopic}"에 근거가 부족하다.
+부족한 이유: {reason}
+생각해 볼 질문: {question}
+찾아볼 방향: {lead_txt}
+구글 검색으로 이 빈 곳을 채울 한국어 자료를 찾아라. 최근 3년 이내의 언론 기사, 학술 논문, 공공기관 자료를 우선하고 블로그·홍보글은 제외한다.
+찾은 자료마다 '제목 | 출처 | 어떤 빈 곳을 채우는지'를 한 줄씩 5개 적어라."""
+    cfg = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.2)
+    resp = None
+    for wait in [5, 15, None]:
+        try:
+            resp = client().models.generate_content(model=MODEL, contents=[prompt], config=cfg)
+            break
+        except Exception as e:
+            global LAST_ERROR
+            LAST_ERROR = f"find_sources {type(e).__name__}: {str(e)[:300]}"
+            print("[자료 찾기 오류]", LAST_ERROR, flush=True)
+            if wait and any(c in str(e) for c in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED")):
+                time.sleep(wait); continue
+            raise
+    gm = resp.candidates[0].grounding_metadata if resp and resp.candidates else None
+    uris = [ch.web.uri for ch in (getattr(gm, "grounding_chunks", None) or []) if getattr(ch, "web", None) and ch.web.uri]
+    with ThreadPoolExecutor(6) as ex:
+        urls = list(ex.map(_resolve, uris[:10]))
+    seen, cand = set(exclude_urls), []
+    for u in urls:
+        key = u.split("#")[0]
+        if key in seen or any(h in u for h in SKIP_HOSTS):
+            continue
+        seen.add(key); cand.append(key)
+    with ThreadPoolExecutor(6) as ex:
+        infos = list(ex.map(lambda u: (u, extract_url(u)), cand[:8]))
+    ok = [(u, i) for u, i in infos if len(i.get("text") or "") >= MIN_TEXT][:6]
+    if not ok:
+        return []
+    body = "\n\n".join(f"[s{k + 1}] 제목: {i.get('title')}\n본문: {(i.get('text') or '')[:1800]}" for k, (u, i) in enumerate(ok))
+    data, _ = ask_json([f"""소주제 "{subtopic}"에 부족한 점: {reason}
+아래 자료마다 판단하라. JSON으로만 답한다.
+- fits: 이 빈 곳을 실제로 채우는 자료면 true (주제와 상관없거나 광고·홍보면 false)
+- title: 기사·자료 제목(원래 제목 그대로, 사이트 이름 빼고)
+- summary: 핵심 3줄 (각 40자 이내, 본문에 있는 내용만)
+- why: 어떤 빈 곳을 어떻게 채우는지 한 줄 (25자 이내, 예: "폐기물 증가 수치로 '한계'를 보여줘요")
+- sourceType: 공공기관|학술|언론|블로그SNS|위키|영상 중 하나
+- publisher: 언론사·기관·학회 이름
+형식: {{"items": [{{"id": "s1", "fits": true, "title": "...", "summary": ["...","...","..."], "why": "...", "sourceType": "언론", "publisher": "..."}}]}}
+자료:
+{body}"""], temperature=0)
+    by = {str(x.get("id")): x for x in (data.get("items") or []) if isinstance(x, dict)}
+    out = []
+    for k, (u, i) in enumerate(ok):
+        x = by.get(f"s{k + 1}") or {}
+        if not x.get("fits"):
+            continue
+        out.append({"url": u, "title": x.get("title") or i.get("title") or u, "publisher": i.get("publisher") or x.get("publisher") or "",
+                    "publishedAt": i.get("publishedAt"), "sourceType": x.get("sourceType") or "", "summary": (x.get("summary") or [])[:3],
+                    "why": x.get("why") or "", "body": (i.get("text") or "")[:2500]})
+        if len(out) >= want:
+            break
+    return out
+
+
 def health():
     """AI 연결 확인 (키는 보여주지 않음): 짧은 요청 1번"""
     info = {"model": MODEL, "fake": FAKE, "keySet": bool(os.environ.get("GEMINI_API_KEY")), "lastError": LAST_ERROR[:200]}

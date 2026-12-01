@@ -387,3 +387,14 @@ button.me:hover { background: var(--field); }
 .guide-chip .ico-s { width: 16px; height: 16px; margin: 0; }
 .guide-chip .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .guide-chip button { font-size: 16px; color: var(--primary-dark); padding: 0 4px; }
+/* Pro: AI가 찾아온 근거 자료 */
+.pro-pill { background: var(--primary-soft); color: var(--primary-dark); font-weight: 800; }
+.sg-lock { display: flex; align-items: center; gap: 20px; padding: 22px 24px; margin-top: 16px; background: #FFFBF9; border: 1px dashed #F3C9BC; box-shadow: none; }
+.sg-card { padding: 20px 22px; margin-top: 14px; border: 2px solid transparent; transition: border .15s, background .15s; }
+.sg-card.on { border-color: var(--primary); background: #FFF8F5; }
+.sg-title { display: block; font-size: 15px; margin-top: 12px; line-height: 1.45; }
+.pill.ok { background: #E8F5ED; color: #2F8F5B; font-weight: 700; }
+.sg-pv { padding-bottom: 110px; }
+.sg-fill { border-left: 4px solid var(--primary); padding: 4px 0 4px 14px; font-size: 13.5px; color: var(--text-2); line-height: 1.6; }
+.sg-body { background: var(--field); border-radius: 12px; padding: 18px 20px; font-size: 13px; line-height: 1.75; color: var(--text-2); max-height: 420px; overflow: auto; }
+.sg-bar { position: sticky; bottom: 0; display: flex; gap: 10px; padding: 18px 28px; background: #fff; border-top: 1px solid var(--border); margin-top: auto; }

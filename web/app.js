@@ -890,6 +890,7 @@ async function pageIssue(main, { id }) {
     <p class="tiny" style="margin:14px 2px;color:var(--text-2)">자료를 검토하며 발견한 보완 포인트예요. 추가 조사 여부는 팀에서 결정해 주세요.</p>
     <h2 class="section-title" style="margin-top:34px">함께 확인해 볼 질문</h2>
     <div class="question" style="margin-top:16px">${esc(i.question)}</div>
+    <div id="sgBox"></div>
     <h2 class="section-title" style="margin-top:40px">추가로 찾아보면 좋은 근거</h2>
     <p class="section-sub">현재 자료에서 확인되지 않은 부분을 보완할 수 있는 조사 방향이에요.</p>
     ${i.leads.map((l, n) => `<div class="card row" style="padding:20px 22px;margin-top:16px"><b style="color:var(--primary);width:36px">${String(n + 1).padStart(2, "0")}</b>
@@ -897,6 +898,72 @@ async function pageIssue(main, { id }) {
     <div class="row" style="justify-content:flex-end;margin-top:34px"><button class="btn" id="addMat" style="width:222px">부족한 근거 자료 추가하기 →</button></div>
     <p class="tiny" style="margin-top:20px;color:var(--text-2)">AI의 점검은 참고용입니다. 자료를 추가한 뒤 다시 점검해 보세요.</p>`;
   $("#addMat").onclick = () => openAddMaterial();
+  renderSuggestions(i);
+}
+
+// ── Pro: AI가 찾아온 근거 자료 (찾기는 AI, 담기는 팀) ──
+function renderSuggestions(i) {
+  const box = $("#sgBox"); if (!box) return;
+  const head = `<div class="row" style="gap:8px;margin-top:40px;align-items:center"><h2 class="section-title" style="margin:0">AI가 찾아온 근거 자료</h2><span class="pill sm pro-pill">Pro</span></div>`;
+  if (i.plan !== "pro") {
+    box.innerHTML = head + `<div class="card sg-lock"><div class="grow"><b class="small" style="font-size:14px">빈 곳을 채울 자료를 AI가 직접 찾아와요</b>
+      <p class="tiny" style="margin-top:8px;color:var(--text-2)">검색·본문 읽기·요약에 AI를 많이 써서 Pro 플랜에서 쓸 수 있어요. 찾아온 자료는 미리 읽어 보고, 담을지는 팀이 정해요.</p></div>
+      <button class="btn sm" id="proTry" style="height:40px;width:170px">Pro 체험하기</button></div>
+      <p class="tiny" style="margin-top:8px">시연용이에요. 결제 없이 이 프로젝트를 Pro로 바꿔요.</p>`;
+    $("#proTry").onclick = async () => { await api("POST", `/rooms/${ROOM}/plan`, { plan: "pro" }); toast("이 프로젝트가 Pro가 됐어요"); i.plan = "pro"; renderSuggestions(i); };
+    return;
+  }
+  const list = i.suggestions.filter((x) => x.state !== "skipped");
+  box.innerHTML = head + `<p class="section-sub">빈 곳을 채울 만한 자료를 찾아와요. 미리보기로 읽어 보고, 담을지는 팀이 정해요.</p>
+    ${list.length ? list.map((x) => `<div class="card sg-card" data-sg="${x.id}">
+        <div class="row" style="gap:8px"><span class="tag">${esc(x.kind)}</span><span class="tiny">${esc([x.publisher, fmtDot(x.publishedAt)].filter(Boolean).join(" · "))}</span></div>
+        <b class="sg-title">${esc(x.title)}</b>
+        <div class="row between" style="margin-top:12px;gap:12px"><span class="tiny" style="color:var(--text-2)">✦ 추천 이유 · ${esc(x.why)}</span>
+          <div class="row" style="gap:8px;flex-shrink:0"><button class="btn ghost sm" data-pv="${x.id}" style="height:32px">미리보기 →</button>
+          ${x.state === "added" ? `<span class="pill sm ok" style="height:32px">✓ 자료함에 담음</span>` : `<button class="btn sm" data-add="${x.id}" style="height:32px">＋ 담기</button>`}</div></div></div>`).join("")
+      : `<div class="card sg-lock"><div class="grow"><b class="small" style="font-size:14px">${i.suggestions.length ? "찾아온 자료를 모두 넘겼어요" : "아직 찾아온 자료가 없어요"}</b>
+          <p class="tiny" style="margin-top:8px;color:var(--text-2)">AI가 검색하고 본문을 읽어 빈 곳을 채우는 자료만 골라와요. 20초쯤 걸려요.</p></div></div>`}
+    <button class="btn ${list.length ? "ghost" : ""} sm" id="sgFind" style="height:40px;margin-top:14px">${list.length ? "↻ 다른 자료 더 찾기" : "✦ AI로 근거 자료 찾기"}</button>
+    <p class="tiny" style="margin-top:10px">AI가 찾은 자료는 참고용이에요. 원문을 확인한 뒤 담아 주세요.</p>`;
+  $("#sgFind").onclick = async () => {
+    progressModal("근거 자료를 찾고 있어요", "검색한 자료의 본문을 읽고, 이 빈 곳을 채우는지 확인하고 있어요. 20초쯤 걸려요.", "AI 자료 찾는 중 · · ·");
+    try {
+      const n = await api("POST", `/check-issues/${i.id}/find-sources`);
+      closeLayerQuiet();
+      const added = n.suggestions.length - i.suggestions.length;
+      Object.assign(i, n); renderSuggestions(i);
+      toast(added > 0 ? `자료 ${added}건을 찾아왔어요` : "알맞은 자료를 더 찾지 못했어요. 다시 눌러 보세요");
+    } catch (e) { closeLayerQuiet(); toast(e.message); }
+  };
+  const addOne = async (id) => {
+    const r = await api("POST", `/suggestions/${id}/add`);
+    Object.assign(i.suggestions.find((x) => x.id === id), r);
+    toast(`'${i.subtopic?.title || "소주제"}' 자료함에 담았어요`); renderSuggestions(i);
+  };
+  $$("[data-add]", box).forEach((b) => (b.onclick = () => addOne(b.dataset.add)));
+  $$("[data-pv]", box).forEach((b) => (b.onclick = () => {
+    const x = i.suggestions.find((y) => y.id === b.dataset.pv);
+    $$(".sg-card", box).forEach((c) => c.classList.toggle("on", c.dataset.sg === x.id));
+    openLayer(`<div class="panel-head"><b style="font-size:15px">자료 미리보기</b><div class="row" style="gap:14px">
+        <a class="link small" href="${esc(x.url)}" target="_blank" rel="noopener">원문 새 창 ↗</a><button class="close" data-x>✕</button></div></div>
+      <div class="panel-body sg-pv">
+        <div class="row" style="gap:8px"><span class="tag">${esc(x.kind)}</span><span class="tiny">${esc([x.publisher, fmtDot(x.publishedAt)].filter(Boolean).join(" · "))}</span></div>
+        <h2 style="font-size:22px;font-weight:800;line-height:1.4;margin:14px 0 22px">${esc(x.title)}</h2>
+        <div class="summary-box"><h4>✦ AI 요약</h4>${x.summary.map((l) => `<p class="small" style="line-height:1.7">· ${esc(l)}</p>`).join("")}</div>
+        <h4 style="margin:26px 0 10px;font-size:14px">이 자료가 채우는 빈 곳</h4>
+        <div class="sg-fill">'${esc(i.subtopic?.title || "")}' — ${esc(x.why)}</div>
+        <h4 style="margin:26px 0 10px;font-size:14px">본문 미리보기</h4>
+        <div class="sg-body">${esc(x.body).replace(/\n+/g, "<br><br>")}…</div>
+        <p class="tiny" style="margin-top:8px">원문 사이트를 그대로 띄우는 대신, 읽기 좋게 가져온 본문 일부예요.</p>
+      </div>
+      <div class="sg-bar">${x.state === "added" ? `<span class="pill ok grow" style="height:52px;justify-content:center">✓ 자료함에 담았어요</span>`
+        : `<button class="btn grow" id="pvAdd" style="height:52px">＋ '${esc(i.subtopic?.title || "소주제")}'에 담기</button><button class="btn ghost" id="pvSkip" style="height:52px;width:110px">넘기기</button>`}</div>`,
+      { panel: true, onClose: () => $$(".sg-card", box).forEach((c) => c.classList.remove("on")) });
+    if ($("#pvAdd")) $("#pvAdd").onclick = async () => { await addOne(x.id); closeLayerQuiet(); };
+    if ($("#pvSkip")) $("#pvSkip").onclick = async () => {
+      Object.assign(x, await api("POST", `/suggestions/${x.id}/skip`)); closeLayerQuiet(); toast("넘겼어요"); renderSuggestions(i);
+    };
+  }));
 }
 
 // ════════════════════════════════════════════════════════

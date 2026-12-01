@@ -34,7 +34,7 @@ from sqlmodel import Session, select
 import ai
 import seed
 from db import (CheckIssue, Material, MaterialFile, MaterialNote, Member, OutlineItem, OutlineMaterial, Room,
-                Subtopic, SubtopicAssignee, User, get_session, init_db, to_list, to_text)
+                SourceSuggestion, Subtopic, SubtopicAssignee, User, get_session, init_db, to_list, to_text)
 
 # ── 점검 기준 (가설 · 테스트②로 확정 예정) ─────────────────
 MIN_COUNT = 2                                   # 완료 자료 2건 이상
@@ -301,6 +301,7 @@ def delete_room(roomId: str, s: Session = Depends(get_session), x_member_id: str
     steps = [  # 자식 → 부모 순서로 지움 (PostgreSQL 외래키)
         select(OutlineMaterial).where(OutlineMaterial.outlineItemId.in_(out_ids or [""])),
         select(OutlineItem).where(OutlineItem.roomId == roomId),
+        select(SourceSuggestion).where(SourceSuggestion.roomId == roomId),
         select(CheckIssue).where(CheckIssue.roomId == roomId),
         select(MaterialNote).where(MaterialNote.materialId.in_(mat_ids or [""])),
         select(MaterialFile).where(MaterialFile.materialId.in_(mat_ids or [""])),
@@ -1057,7 +1058,87 @@ def issue_detail(issueId: str, s: Session = Depends(get_session), x_member_id: s
     out["materialCount"] = len(mats)
     out["materials"] = [{"id": m.id, "title": m.title, "publisher": m.publisher, "sourceType": m.sourceType,
                          "url": m.url, "cautionFlags": flags_of(m)} for m in show]
+    room = s.get(Room, c.roomId)
+    out["plan"] = room.plan
+    out["suggestions"] = [suggestion_out(x) for x in s.exec(select(SourceSuggestion).where(SourceSuggestion.issueId == c.id)
+                                                             .order_by(SourceSuggestion.createdAt)).all()]
     return out
+
+
+# ── Pro: AI가 근거 자료 찾아오기 → 미리보기 → 팀이 담기 ──
+def suggestion_out(x):
+    kind = {"언론": "뉴스", "학술": "논문", "공공기관": "기관", "영상": "영상"}.get(x.sourceType, "웹")
+    return {"id": x.id, "url": x.url, "title": x.title, "publisher": x.publisher, "publishedAt": x.publishedAt, "kind": kind,
+            "sourceType": x.sourceType, "summary": [y for y in x.summary.split("\n") if y], "why": x.why, "body": x.body,
+            "state": x.state, "materialId": x.materialId}
+
+
+class PlanIn(BaseModel):
+    plan: str
+
+
+@app.post("/rooms/{roomId}/plan", summary="요금제 바꾸기 (시연용 — 실제 결제 없이 팀을 Pro로)")
+def set_plan(roomId: str, body: PlanIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    if body.plan not in ("free", "pro"):
+        err(400, "bad_plan", "free 또는 pro예요")
+    room.plan = body.plan; s.add(room); s.commit()
+    hub.notify(roomId, "room")
+    return {"plan": room.plan}
+
+
+@app.post("/check-issues/{issueId}/find-sources", summary="④ Pro: 빈 곳을 채울 근거 자료를 AI가 찾아오기 (담기는 팀이)")
+async def find_sources(issueId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    c = s.get(CheckIssue, issueId) or err(404, "issue_not_found", "점검 결과를 찾을 수 없어요")
+    room, _ = room_member(s, c.roomId, x_member_id)
+    if room.plan != "pro":
+        err(402, "pro_only", "AI 자료 찾기는 Pro 플랜에서 쓸 수 있어요")
+    st = s.get(Subtopic, c.subtopicId) if c.subtopicId else None
+    have = {m.url for m in s.exec(select(Material).where(Material.roomId == room.id)).all() if m.url}
+    have |= {x.url for x in s.exec(select(SourceSuggestion).where(SourceSuggestion.roomId == room.id)).all()}
+    try:
+        found = await run_in_threadpool(ai.find_sources, room.topic, st.title if st else "", c.reason, c.question,
+                                        to_list(c.keywords) if c.keywords else [], list(have))
+    except Exception:
+        err(503, "ai_busy", "자료를 찾지 못했어요. 잠시 후 다시 눌러 주세요")
+    for f in found:
+        s.add(SourceSuggestion(roomId=room.id, issueId=c.id, url=f["url"], title=f["title"], publisher=f["publisher"],
+                               publishedAt=f["publishedAt"], sourceType=f["sourceType"], summary="\n".join(f["summary"]),
+                               why=f["why"], body=f["body"]))
+    s.commit()
+    return issue_detail(issueId, s, x_member_id)
+
+
+@app.post("/suggestions/{sgId}/add", summary="④ Pro: 찾아온 자료를 그 소주제 자료함에 담기")
+async def add_suggestion(sgId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    x = s.get(SourceSuggestion, sgId) or err(404, "suggestion_not_found", "자료를 찾을 수 없어요")
+    room, member = room_member(s, x.roomId, x_member_id)
+    c = s.get(CheckIssue, x.issueId)
+    if x.state == "added" and x.materialId:
+        return suggestion_out(x)
+    mat = Material(roomId=room.id, addedByMemberId=member.id, inputType="link", url=x.url, title=x.title,
+                   summary=x.summary, publisher=x.publisher, publishedAt=x.publishedAt, sourceType=x.sourceType,
+                   subtopicId=c.subtopicId if c else None, status="완료")
+    flags = []
+    if not (x.publisher and x.publishedAt):
+        flags.append("정보부족")
+    if x.publishedAt and x.publishedAt[:4].isdigit() and date.today().year - int(x.publishedAt[:4]) >= OLD_YEARS:
+        flags.append("오래됨")
+    mat.cautionFlags = ",".join(flags)
+    s.add(mat); s.flush()
+    x.state, x.materialId = "added", mat.id
+    s.add(x); s.commit()
+    hub.notify(room.id, "materials", materialId=mat.id)
+    return suggestion_out(x)
+
+
+@app.post("/suggestions/{sgId}/skip", summary="④ Pro: 찾아온 자료 넘기기")
+def skip_suggestion(sgId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    x = s.get(SourceSuggestion, sgId) or err(404, "suggestion_not_found", "자료를 찾을 수 없어요")
+    room_member(s, x.roomId, x_member_id)
+    if x.state != "added":
+        x.state = "skipped"; s.add(x); s.commit()
+    return suggestion_out(x)
 
 
 @app.get("/rooms/{roomId}/questions", summary="④→⑤ 발표 전 답해 볼 질문 모음")

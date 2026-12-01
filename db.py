@@ -60,6 +60,7 @@ class Room(SQLModel, table=True):                 # 팀플방
     topic: str = ""
     courseName: str = ""
     guideText: str = ""
+    plan: str = "free"                           # free | pro (팀 단위 구독 · Pro면 AI 자료 찾기)
     guideFileName: str = ""                      # 첨부한 과제 안내문 파일 이름 (화면에 그대로 보여 줌)
     guideFileText: str = ""                      # 그 파일에서 읽은 글 (AI 추천에만 씀, 입력칸엔 안 넣음)
     dueDate: Optional[date] = None
@@ -140,6 +141,23 @@ class MaterialNote(SQLModel, table=True):         # 팀원의 생각 + 원문 �
     teamInclude: bool = False                    # AI가 빼도 팀이 '초안에 반영하기'를 누른 의견
     updatedAt: datetime = Field(default_factory=now)
     createdAt: Optional[datetime] = Field(default_factory=now)   # 처음 남긴 때 (고쳐도 순서 유지)
+
+
+class SourceSuggestion(SQLModel, table=True):     # Pro: AI가 빈 곳을 채우려고 찾아온 자료 후보 (담을지는 팀이)
+    id: str = Field(default_factory=lambda: new_id("sg"), primary_key=True)
+    roomId: str = Field(foreign_key="room.id", index=True)
+    issueId: str = Field(index=True)
+    url: str = ""
+    title: str = ""
+    publisher: str = ""
+    publishedAt: Optional[str] = None
+    sourceType: str = ""
+    summary: str = ""                            # 3줄 (줄바꿈)
+    why: str = ""                                # 어떤 빈 곳을 채우는지 한 줄
+    body: str = ""                               # 읽기 모드 본문 (미리보기용, 일부)
+    state: str = "new"                           # new | added | skipped
+    materialId: Optional[str] = None
+    createdAt: datetime = Field(default_factory=now)
 
 
 class CheckIssue(SQLModel, table=True):           # 자료 점검 결과 1건
