@@ -100,8 +100,8 @@ function askName() {
     if (store.token && store.name) return resolve(store.name);
     openLayer(`<div class="modal"><div class="badge logo-badge">${LOGO_LINES}</div><h3>Took 들어가기</h3>
       <p class="muted small">처음이면 이 이름과 비밀번호로 새로 만들어져요.<br>다른 기기에서도 같은 이름·비밀번호로 들어오면 내 프로젝트가 그대로 보여요.</p>
-      <input class="input" id="nmIn" placeholder="이름 (예: 박서연)" value="${esc(store.name)}" maxlength="20" autocomplete="username" style="margin:20px 0 10px;text-align:center">
-      <input class="input" id="pwIn" type="password" placeholder="비밀번호 (4자 이상)" autocomplete="current-password" style="margin:0 0 8px;text-align:center">
+      <input class="input" id="nmIn" placeholder="이름 (예: 김숭실)" value="${esc(store.name)}" maxlength="20" autocomplete="username" style="margin:20px 0 10px">
+      <input class="input" id="pwIn" type="password" placeholder="비밀번호 (4자 이상)" autocomplete="current-password" style="margin:0 0 8px">
       <p class="tiny" id="lgErr" style="color:var(--bad);min-height:18px;margin:0 0 6px"></p>
       <button class="btn block" id="nmOk">들어가기</button>
       <p class="tiny" style="margin-top:12px">이름은 다른 사람과 겹칠 수 없어요. 비밀번호를 잊지 않게 해 주세요.</p></div>`);
