@@ -100,8 +100,8 @@ function askName() {
     if (store.token && store.name) return resolve(store.name);
     openLayer(`<div class="modal"><div class="badge logo-badge">${LOGO_LINES}</div><h3>Took 들어가기</h3>
       <p class="muted small">처음이면 이 이름과 비밀번호로 새로 만들어져요.<br>다른 기기에서도 같은 이름·비밀번호로 들어오면 내 프로젝트가 그대로 보여요.</p>
-      <input class="input" id="nmIn" placeholder="이름 (예: 김숭실)" value="${esc(store.name)}" maxlength="20" autocomplete="username" style="margin:20px 0 10px">
-      <input class="input" id="pwIn" type="password" placeholder="비밀번호 (4자 이상)" autocomplete="current-password" style="margin:0 0 8px">
+      <input class="input" id="nmIn" placeholder="이름 (예: 김숭실)" value="${esc(store.name)}" maxlength="20" autocomplete="username" style="margin:20px 0 10px;text-align:center">
+      <input class="input" id="pwIn" type="password" placeholder="비밀번호 (4자 이상)" autocomplete="current-password" style="margin:0 0 8px;text-align:center">
       <p class="tiny" id="lgErr" style="color:var(--bad);min-height:18px;margin:0 0 6px"></p>
       <button class="btn block" id="nmOk">들어가기</button>
       <p class="tiny" style="margin-top:12px">이름은 다른 사람과 겹칠 수 없어요. 비밀번호를 잊지 않게 해 주세요.</p></div>`);
@@ -727,9 +727,10 @@ async function openMaterial(id, editing = false) {
       <label class="ai-sel"><span id="subLbl">${m.subtopicByTeam ? "소주제" : "AI 분류"}</span> · <select id="mvSub"><option value="">미분류</option>${DASH.subtopics.map((s) => `<option value="${s.id}" ${m.subtopic?.id === s.id ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></label></div>
       <button class="close" data-x>✕</button></div>
     <div class="panel-body">
-      <h2 style="font-size:22px;font-weight:800;line-height:1.35">${esc(m.title)}</h2>
+      <div class="title-edit" id="ttlView"><h2 style="font-size:22px;font-weight:800;line-height:1.35">${esc(m.title)}</h2><button class="icon-btn" id="ttlBtn" title="제목 고치기">✎</button></div>
+      <div class="row hidden" id="ttlForm" style="gap:8px"><input class="input soft grow" id="ttlIn" value="${esc(m.title)}" maxlength="120"><button class="btn sm" id="ttlSave" style="height:40px">저장</button><button class="btn ghost sm" id="ttlCancel" style="height:40px">취소</button></div>
       <div class="grid3" style="margin:40px 0 20px;gap:10px"><div><p class="tiny">출처</p><p class="small" style="margin-top:8px">${esc(m.publisher || "출처 미상")}</p></div>
-        <div><p class="tiny">발행일</p><button class="small date-edit" id="pubBtn" title="날짜 직접 입력">${m.publishedAt ? fmtSpace(m.publishedAt) : "날짜 없음 · 입력"} ✎</button>
+        <div><p class="tiny">날짜</p><button class="small date-edit" id="pubBtn" title="날짜 직접 입력">${m.publishedAt ? fmtSpace(m.publishedAt) : "날짜 없음 · 입력"} ✎</button>
           <input type="date" class="input soft hidden" id="pubIn" value="${esc(m.publishedAt || "")}" style="height:34px;margin-top:4px;padding:0 8px"></div>
         <div><p class="tiny">등록자</p><div class="row" style="gap:8px;margin-top:2px"><span class="avatar">${initial(m.addedBy)}</span><span class="small">${esc(m.addedBy)}</span></div></div></div>
       ${(() => {
@@ -756,13 +757,31 @@ async function openMaterial(id, editing = false) {
         <span class="tiny">${relTime(n.updatedAt)}</span><span class="grow"></span>
         ${n.isMine ? `<button class="icon-btn" data-edit title="수정">✎</button><button class="icon-btn" data-del title="삭제">⌫</button>` : ""}</div>
         <p class="small" style="margin:12px 0 0 38px">${esc(n.note)}</p></div>`).join("")}
+      <div class="del-zone" id="delZone"><button class="link danger" id="delM">🗑 이 자료 삭제하기</button></div>
     </div>`, { panel: true, onClose: () => route(true) });
+  // 제목 고치기
+  const ttlOpen = (on) => { $("#ttlView").classList.toggle("hidden", on); $("#ttlForm").classList.toggle("hidden", !on); if (on) { $("#ttlIn").focus(); $("#ttlIn").select(); } };
+  $("#ttlBtn").onclick = () => ttlOpen(true);
+  $("#ttlCancel").onclick = () => ttlOpen(false);
+  const ttlSave = async () => {
+    const v = $("#ttlIn").value.trim(); if (!v) return toast("제목을 적어 주세요");
+    await api("PATCH", `/materials/${id}`, { title: v }); toast("제목을 고쳤어요"); openMaterial(id);
+  };
+  $("#ttlSave").onclick = ttlSave;
+  $("#ttlIn").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) ttlSave(); if (e.key === "Escape") ttlOpen(false); };
+  // 자료 삭제 (한 번 더 확인)
+  $("#delM").onclick = () => {
+    $("#delZone").innerHTML = `<p class="small" style="margin-bottom:12px">이 자료와 팀원 의견이 모두 지워지고 되돌릴 수 없어요. 삭제할까요?</p>
+      <div class="row" style="gap:8px"><button class="btn sm danger-btn" id="delYes" style="height:38px">삭제하기</button><button class="btn ghost sm" id="delNo" style="height:38px">취소</button></div>`;
+    $("#delNo").onclick = () => openMaterial(id);
+    $("#delYes").onclick = async () => { await api("DELETE", `/materials/${id}`); closeLayerQuiet(); toast("자료를 삭제했어요"); route(true); };
+  };
   $("#myNote").oninput = (e) => ($("#cnt").textContent = `${e.target.value.length}/300`);
   if ($("#reup")) $("#reup").onclick = () => openAddMaterial(id);
   $("#pubBtn").onclick = () => { $("#pubBtn").classList.add("hidden"); const i = $("#pubIn"); i.classList.remove("hidden"); i.focus(); i.showPicker?.(); };
   $("#pubIn").onchange = async (e) => {
     await api("PATCH", `/materials/${id}`, { publishedAt: e.target.value || "" });
-    toast("발행일을 저장했어요"); openMaterial(id);
+    toast("날짜를 저장했어요"); openMaterial(id);
   };
   $("#saveNote").onclick = async () => {
     const v = $("#myNote").value.trim(); if (!v) return toast("의견을 적어 주세요");

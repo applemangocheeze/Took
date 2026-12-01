@@ -108,16 +108,22 @@ def page_date(html, url=""):
 
 
 def youtube_date(video_id):
-    """유튜브 업로드 날짜 (영상 페이지의 uploadDate·publishDate)"""
-    try:
-        r = requests.get(f"https://www.youtube.com/watch?v={video_id}", headers=HEADERS, timeout=TIMEOUT)
-        for pat in (r'"uploadDate"\s*:\s*"([^"]+)"', r'"publishDate"\s*:\s*"([^"]+)"',
-                    r'itemprop="(?:uploadDate|datePublished)"\s+content="([^"]+)"'):
-            m = re.search(pat, r.text)
-            if m:
+    """유튜브 업로드 날짜 (영상 페이지의 uploadDate·publishDate). 막히면 다른 주소로 한 번 더"""
+    pats = (r'"uploadDate"\s*:\s*"([^"]+)"', r'"publishDate"\s*:\s*"([^"]+)"',
+            r'itemprop="(?:uploadDate|datePublished)"\s+content="([^"]+)"',
+            r'"publishDate"\s*:\s*\{\s*"simpleText"\s*:\s*"([^"]+)"', r'"dateText"\s*:\s*\{\s*"simpleText"\s*:\s*"([^"]+)"')
+    h = {**HEADERS, "Cookie": "CONSENT=YES+cb; SOCS=CAI"}
+    for url in (f"https://www.youtube.com/watch?v={video_id}&hl=ko", f"https://m.youtube.com/watch?v={video_id}&hl=ko",
+                f"https://www.youtube.com/shorts/{video_id}"):
+        try:
+            html = requests.get(url, headers=h, timeout=TIMEOUT).text
+        except Exception:
+            continue
+        for pat in pats:
+            m = re.search(pat, html)
+            if m and _norm_date(m.group(1)):
                 return _norm_date(m.group(1))
-    except Exception:
-        pass
+    print("[유튜브 날짜] 못 찾음", video_id, flush=True)
     return None
 
 

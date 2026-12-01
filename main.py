@@ -774,6 +774,7 @@ class MaterialPatch(BaseModel):
     isKey: Optional[bool] = None
     publishedAt: Optional[str] = None            # 날짜를 못 찾았을 때 팀이 직접 입력 (YYYY-MM-DD, ""면 지움)
     publisher: Optional[str] = None
+    title: Optional[str] = None                  # 자동으로 들어간 제목을 팀이 고치기
 
 
 @app.patch("/materials/{materialId}", summary="③ 소주제 옮기기(=AI 분류 수정) · ⭐ 핵심 자료")
@@ -797,9 +798,25 @@ def patch_material(materialId: str, body: MaterialPatch, s: Session = Depends(ge
         mat.publishedAt = ai._norm_date(body.publishedAt) if body.publishedAt.strip() else None
     if body.publisher is not None:
         mat.publisher = body.publisher.strip()[:80]
+    if body.title is not None and body.title.strip():
+        mat.title = body.title.strip()[:120]
     s.add(mat); s.commit()
     hub.notify(mat.roomId, "materials", materialId=mat.id)
     return material_out(s, mat, x_member_id)
+
+
+@app.delete("/materials/{materialId}", summary="③ 자료 삭제 (팀원 의견·원본 파일·목차 연결도 함께)")
+def delete_material(materialId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    mat = s.get(Material, materialId) or err(404, "material_not_found", "자료를 찾을 수 없어요")
+    room_member(s, mat.roomId, x_member_id)
+    for model in (MaterialFile, MaterialNote, OutlineMaterial):
+        for row in s.exec(select(model).where(model.materialId == materialId)).all():
+            s.delete(row)
+    s.flush()
+    rid = mat.roomId
+    s.delete(mat); s.commit()
+    hub.notify(rid, "materials")
+    return {"ok": True}
 
 
 class NoteIn(BaseModel):

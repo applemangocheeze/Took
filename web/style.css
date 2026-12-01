@@ -361,3 +361,9 @@ button.me { width: 100%; text-align: left; border-radius: 10px; cursor: pointer;
 button.me:hover { background: var(--field); }
 .badge.logo-badge svg { width: 26px; height: 30px; display: block; }
 .badge.logo-badge { display: flex; align-items: center; justify-content: center; }
+/* 자료 상세: 제목 고치기 · 삭제 */
+.title-edit { display: flex; align-items: flex-start; gap: 6px; }
+.title-edit .icon-btn { margin-top: 4px; flex-shrink: 0; }
+.del-zone { border-top: 1px solid var(--border); margin-top: 36px; padding-top: 20px; }
+.link.danger { color: var(--bad); font-size: 13px; font-weight: 600; }
+.btn.danger-btn { background: var(--bad); box-shadow: none; }
