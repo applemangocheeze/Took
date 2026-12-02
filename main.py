@@ -388,7 +388,7 @@ def suggest_plan(roomId: str, body: SuggestIn = SuggestIn(), s: Session = Depend
     try:
         plan = ai.plan_research(guide, body.teamClaim)
     except Exception:
-        err(503, "ai_busy", "AI가 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
+        err(503, "ai_busy", "Took이 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
     used = {m.subtopicId for m in s.exec(select(Material).where(Material.roomId == roomId)).all()}
     keep = [x for x in subtopics_of(s, roomId) if not x.aiSuggested or x.id in used]   # 팀이 쓴 것·자료 있는 것은 유지
     drop = [x for x in subtopics_of(s, roomId) if x not in keep]
@@ -1166,7 +1166,7 @@ async def find_sources(issueId: str, s: Session = Depends(get_session), x_member
     c = s.get(CheckIssue, issueId) or err(404, "issue_not_found", "점검 결과를 찾을 수 없어요")
     room, _ = room_member(s, c.roomId, x_member_id)
     if room.plan != "pro":
-        err(402, "pro_only", "AI 자료 찾기는 Pro 플랜에서 쓸 수 있어요")
+        err(402, "pro_only", "Took 자료 찾기는 Pro 플랜에서 쓸 수 있어요")
     st = s.get(Subtopic, c.subtopicId) if c.subtopicId else None
     have = {m.url for m in s.exec(select(Material).where(Material.roomId == room.id)).all() if m.url}
     have |= {x.url for x in s.exec(select(SourceSuggestion).where(SourceSuggestion.roomId == room.id)).all()}
@@ -1255,7 +1255,7 @@ def key_message_draft(roomId: str, s: Session = Depends(get_session), x_member_i
     try:
         room.keyMessageDraft, dec = ai.draft_key_message(room.topic, [{"title": x.title, "summary": x.summary} for x in mats], notes)
     except Exception:
-        err(503, "ai_busy", "AI가 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
+        err(503, "ai_busy", "Took이 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
     room.draftNotes = json.dumps([{"noteId": k, "used": u, "reason": r} for k, (u, r) in dec.items()], ensure_ascii=False)
     room.draftNoteCount = sum(1 for u, _ in dec.values() if u)
     s.add(room); s.commit()
@@ -1350,7 +1350,7 @@ def outline_suggest(roomId: str, s: Session = Depends(get_session), x_member_id:
                                    [x.title for x in subs],
                                    [{"id": m.id, "title": m.title, "summary": m.summary, "subtopic": names.get(m.subtopicId, "")} for m in mats])
     except Exception:
-        err(503, "ai_busy", "AI가 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
+        err(503, "ai_busy", "Took이 잠시 바빠요. 조금 뒤 다시 눌러 주세요")
     return {"items": items}
 
 

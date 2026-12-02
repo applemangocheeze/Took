@@ -85,7 +85,7 @@ function closeLayer() {
 }
 function closeLayerQuiet() { const l = $("#layer"); l.innerHTML = ""; l._onClose = null; }
 const layerOpen = () => !!$("#layer").innerHTML;
-function progressModal(title, sub, foot = "AI 정리 중 · · ·") {
+function progressModal(title, sub, foot = "Took 정리 중 · · ·") {
   openLayer(`<div class="modal"><div class="badge">✦</div><h3>${esc(title)}</h3><p class="muted small">${esc(sub)}</p>
     <div class="bar"><i></i></div><p class="tiny">${esc(foot)}</p></div>`);
   $("#layer").onclick = null;
@@ -336,7 +336,7 @@ function projectForm(v = {}) {
       <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
         <label class="attach" style="flex:0 0 auto"><input type="file" id="gFile" accept=".pdf,.docx,.hwp,.hwpx,.txt,.md" hidden>＋ &nbsp;과제 안내문 파일 첨부 <span class="tiny">PDF · Word · 한글</span></label>
         <div id="gChip">${v.guideFileName ? guideChip(v.guideFileName) : ""}</div></div>
-      <p class="small" style="color:var(--primary-dark);margin-top:16px">입력한 과제 안내문과 첨부한 파일은 AI의 조사 소주제·키워드 추천에 참고돼요.</p>
+      <p class="small" style="color:var(--primary-dark);margin-top:16px">입력한 과제 안내문과 첨부한 파일은 Took의 조사 소주제·키워드 추천에 참고돼요.</p>
     </form>`;
 }
 // 과제 안내문 파일: 입력칸에 붙이지 않고 '첨부됨' 칩으로 보여 줌 (읽은 글은 AI 추천에만 씀)
@@ -394,7 +394,7 @@ async function pageSettings(main, { query }) {
     ${isNew ? "" : `<div class="card" style="margin-top:22px;padding:24px 26px"><div class="row between" style="align-items:flex-start;gap:16px"><div>
         <h3 style="font-size:16px">조사 소주제와 검색 키워드</h3><p class="small muted" style="margin-top:6px">자료를 찾을 때 이 키워드로 검색해 보세요.</p></div>
         <div class="row" style="gap:8px;flex-shrink:0"><a class="btn ghost sm" href="#/r/${ROOM}/plan" style="height:36px">소주제 고치기</a>
-        <button class="btn soft sm" id="reSug" type="button" style="height:36px">↻ AI 소주제 다시 추천받기</button></div></div>
+        <button class="btn soft sm" id="reSug" type="button" style="height:36px">↻ 다시 추천받기</button></div></div>
       ${DASH.subtopics.length ? DASH.subtopics.map((x, i) => `<div class="kw-row"><span class="num">${String(i + 1).padStart(2, "0")}</span><div class="grow"><b class="small" style="font-size:14px">${esc(x.title)}</b>
         <div class="kw-chips">${(x.keywords || []).length ? x.keywords.map((k) => `<span class="kw">${esc(k)}</span>`).join("") : '<span class="tiny">키워드 없음</span>'}</div></div></div>`).join("")
         : `<p class="small muted" style="margin-top:16px">아직 소주제가 없어요.</p>`}</div>`}
@@ -479,7 +479,7 @@ async function pageDashboard(main) {
   main.innerHTML = `${roomHead()}
     <div class="card"><h3 style="font-size:15px">프로젝트 진행 현황</h3>${stepper(st)}</div>
     ${st === 1 ? `<div class="card row between" style="margin-top:20px"><div><h3 style="font-size:16px">먼저 조사 계획을 설정해 주세요</h3>
-        <p class="small muted" style="margin-top:8px">과제 안내문을 바탕으로 AI가 소주제와 검색 키워드를 제안해요. 직접 작성할 수도 있어요.</p></div>
+        <p class="small muted" style="margin-top:8px">과제 안내문을 바탕으로 Took이 소주제와 검색 키워드를 제안해요. 직접 작성할 수도 있어요.</p></div>
         <a class="btn" href="#/r/${ROOM}/plan" style="width:184px">조사 계획 시작 →</a></div>`
     : `<div class="drop" id="drop" style="margin-top:14px" tabindex="0"><div class="arrow">⤒</div>
         <h3 style="font-size:16px;margin-top:22px">링크를 붙여넣거나 파일을 끌어다 놓으세요</h3>
@@ -603,15 +603,15 @@ async function pagePlan(main, { soft }) {
   main.innerHTML = `
     <p class="eyebrow">${esc(r.title)}</p><h1 class="title"><em>조사 계획</em> 설정</h1>
     <p class="sub">강의: ${esc(r.courseName || "-")} &nbsp;· &nbsp;발표 마감: ${fmtDate(r.dueDate)}</p>
-    ${has ? "" : `<div class="card row between" style="margin-top:26px;border:1px solid var(--border)"><div><h3 style="font-size:15px">AI 조사 소주제 추천</h3>
-        <p class="small muted" style="margin-top:6px">프로젝트의 발표 주제와 과제 안내문을 참고해 AI가 조사 소주제와 검색 키워드를 추천해요.</p></div>
-        <button class="btn" id="sug" style="width:210px">AI 추천받기 ✦</button></div>`}
+    ${has ? "" : `<div class="card row between" style="margin-top:26px;border:1px solid var(--border)"><div><h3 style="font-size:15px">Took 조사 소주제 추천</h3>
+        <p class="small muted" style="margin-top:6px">프로젝트의 발표 주제와 과제 안내문을 참고해 Took이 조사 소주제와 검색 키워드를 추천해요.</p></div>
+        <button class="btn" id="sug" style="width:230px">✦ Took에게 소주제 추천받기</button></div>`}
     <div class="row between" style="margin-top:30px;align-items:flex-end"><div><h2 class="section-title" style="margin:0">${has ? "조사 소주제 및 추천 검색 키워드" : "조사 소주제"}</h2>
-      <p class="section-sub" style="margin:8px 0 0">${has ? "AI 추천은 수정할 수 있으며, 처음부터 직접 작성해도 돼요." : "AI 추천을 받거나 소주제를 직접 추가해 보세요."}</p></div>
-      <div class="row" style="gap:14px">${aiN ? `<span class="small" style="color:var(--primary-dark);font-weight:700">✦ AI 추천 소주제 ${aiN}개</span>` : ""}
-        ${has ? `<button class="btn soft sm" id="sug" style="height:36px">↻ AI 소주제 다시 추천받기</button>` : ""}</div></div>
+      <p class="section-sub" style="margin:8px 0 0">${has ? "Took의 추천은 수정할 수 있으며, 처음부터 직접 작성해도 돼요." : "Took에게 추천을 받거나 소주제를 직접 추가해 보세요."}</p></div>
+      <div class="row" style="gap:14px">${aiN ? `<span class="small" style="color:var(--primary-dark);font-weight:700">✦ Took 추천 소주제 ${aiN}개</span>` : ""}
+        ${has ? `<button class="btn soft sm" id="sug" style="height:36px">↻ 다시 추천받기</button>` : ""}</div></div>
     <div id="list" style="margin-top:20px">${has ? items.map(planItem).join("") :
-      `<div class="empty soft-empty">아직 조사 소주제가 없어요. &nbsp;AI 추천받기를 누르면 추천 목록이 나타나요.</div>`}</div>
+      `<div class="empty soft-empty">아직 조사 소주제가 없어요. &nbsp;Took에게 소주제 추천받기를 누르면 추천 목록이 나타나요.</div>`}</div>
     <button class="btn ghost block" id="add" style="margin-top:12px">＋ &nbsp;${has ? "소주제 추가" : "소주제 직접 추가하기"}</button>
     <div class="row" style="justify-content:flex-end;margin-top:36px"><button class="btn" id="next" style="width:190px">역할 분담 →</button></div>`;
   if ($("#sug")) $("#sug").onclick = async () => {
@@ -892,7 +892,7 @@ async function openMaterial(id, editing = false) {
 // 13 자료 점검 · 13-2 도움말 · 13-3 보완 내용 상세
 // ════════════════════════════════════════════════════════
 async function runCheck() {
-  progressModal("자료를 점검하고 있어요", "소주제별 자료를 살펴보고 확인이 필요한 부분을 찾고 있어요.", "AI 점검 중 · · ·");
+  progressModal("자료를 점검하고 있어요", "소주제별 자료를 살펴보고 확인이 필요한 부분을 찾고 있어요.", "Took 점검 중 · · ·");
   try { await api("POST", `/rooms/${ROOM}/check`, {}); closeLayerQuiet(); route(true); }
   catch (e) { closeLayerQuiet(); toast(e.message); }
 }
@@ -917,7 +917,7 @@ async function pageCheck(main) {
     <div class="grid4">${c.subtopics.map((s, i) => `<div class="status-card"><div class="row between"><span class="num">${String(i + 1).padStart(2, "0")}</span><span class="pill ${stateCls(s.state)}" style="width:76px;justify-content:center">${esc(s.state)}</span></div>
       <b style="display:block;margin-top:14px">${esc(s.title)}</b><p class="small muted" style="margin:14px 0">자료 ${s.materialCount}건</p><p class="small muted">${esc(s.comment)}</p></div>`).join("")}</div>
     <h2 class="section-title" style="margin-top:36px">확인이 필요한 항목</h2>
-    <p class="section-sub">AI가 제안한 부족한 부분을 확인하고, 팀원이 추가 조사 여부를 판단해요.</p>
+    <p class="section-sub">Took이 짚어 준 부족한 부분을 확인하고, 팀원이 추가 조사 여부를 판단해요.</p>
     ${all.length ? all.map((i) => `<div class="issue-row" data-iss="${i.id}"><span class="pill ${issueCls(i.issueType)}">${esc(i.issueType)}</span>
       <div class="grow"><b class="small" style="font-size:13.5px">${esc(i.st)}</b><p class="tiny" style="color:var(--text-2);margin-top:2px">${esc(i.reason)}</p></div>
       <span class="link">보완 내용 보기 →</span></div>`).join("") : `<div class="empty">지금은 확인이 필요한 항목이 없어요.</div>`}`;
@@ -959,9 +959,9 @@ async function pageIssue(main, { id }) {
 // ── Pro: AI가 찾아온 근거 자료 (찾기는 AI, 담기는 팀) ──
 function renderSuggestions(i) {
   const box = $("#sgBox"); if (!box) return;
-  const head = `<div class="row" style="gap:8px;margin-top:40px;align-items:center"><h2 class="section-title" style="margin:0">AI가 찾아온 근거 자료</h2><span class="pill sm pro-pill">Pro</span></div>`;
+  const head = `<div class="row" style="gap:8px;margin-top:40px;align-items:center"><h2 class="section-title" style="margin:0">Took이 찾아온 근거 자료</h2><span class="pill sm pro-pill">Pro</span></div>`;
   if (i.plan !== "pro") {
-    box.innerHTML = head + `<div class="card sg-lock"><div class="grow"><b class="small" style="font-size:14px">빈 곳을 채울 자료를 AI가 직접 찾아와요</b>
+    box.innerHTML = head + `<div class="card sg-lock"><div class="grow"><b class="small" style="font-size:14px">빈 곳을 채울 자료를 Took이 직접 찾아와요</b>
       <p class="tiny" style="margin-top:8px;color:var(--text-2)">검색·본문 읽기·요약에 AI를 많이 써서 Pro 플랜에서 쓸 수 있어요. 찾아온 자료는 미리 읽어 보고, 담을지는 팀이 정해요.</p></div>
       <button class="btn sm" id="proTry" style="height:40px;width:170px">Pro 체험하기</button></div>
       <p class="tiny" style="margin-top:8px">시연용이에요. 결제 없이 이 프로젝트를 Pro로 바꿔요.</p>`;
@@ -978,10 +978,10 @@ function renderSuggestions(i) {
           ${x.state === "added" ? `<span class="pill sm ok" style="height:32px">✓ 자료함에 담음</span>` : `<button class="btn sm" data-add="${x.id}" style="height:32px">＋ 담기</button>`}</div></div></div>`).join("")
       : `<div class="card sg-lock"><div class="grow"><b class="small" style="font-size:14px">${i.suggestions.length ? "찾아온 자료를 모두 넘겼어요" : "아직 찾아온 자료가 없어요"}</b>
           <p class="tiny" style="margin-top:8px;color:var(--text-2)">주요 언론 기사·논문·기관 자료를 넓게 찾고, 본문을 읽어 이 빈 곳을 채우는 설득력 있는 자료만 골라와요. 1분쯤 걸려요.</p></div></div>`}
-    <button class="btn ${list.length ? "ghost" : ""} sm" id="sgFind" style="height:40px;margin-top:14px">${list.length ? "↻ 다른 자료 더 찾기" : "✦ AI로 근거 자료 찾기"}</button>
+    <button class="btn ${list.length ? "ghost" : ""} sm" id="sgFind" style="height:40px;margin-top:14px">${list.length ? "↻ 다른 자료 더 찾기" : "✦ Took이 근거 자료 찾아오기"}</button>
     <p class="tiny" style="margin-top:10px">AI가 찾은 자료는 참고용이에요. 원문을 확인한 뒤 담아 주세요.</p>`;
   $("#sgFind").onclick = async () => {
-    progressModal("근거 자료를 찾고 있어요", "주요 언론 기사·논문·기관 자료를 찾고, 본문을 읽어 이 빈 곳을 실제로 채우는지 확인하고 있어요. 1분쯤 걸려요.", "AI 자료 찾는 중 · · ·");
+    progressModal("근거 자료를 찾고 있어요", "주요 언론 기사·논문·기관 자료를 찾고, 본문을 읽어 이 빈 곳을 실제로 채우는지 확인하고 있어요. 1분쯤 걸려요.", "Took이 자료 찾는 중 · · ·");
     try {
       const n = await api("POST", `/check-issues/${i.id}/find-sources`);
       closeLayerQuiet();
@@ -1071,11 +1071,11 @@ async function pageCompose(main, { soft }) {
   main.innerHTML = `
     <div class="page-head"><div><h1 class="title"><em>발표 구성</em></h1><p class="sub">수집한 조사 자료를 바탕으로 발표 흐름을 정리해 보세요.</p></div>
       <button class="btn soft" id="exp" style="width:190px">발표 개요 내보내기 ↗</button></div>
-    ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><div class="row" style="gap:8px"><button class="btn white sm" id="reDraft" style="height:30px">✦ AI 추천 다시 받기</button><button class="btn white sm" id="editKm" style="height:30px">메시지 수정</button></div></div>
+    ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><div class="row" style="gap:8px"><button class="btn white sm" id="reDraft" style="height:30px">↻ 다시 제안받기</button><button class="btn white sm" id="editKm" style="height:30px">메시지 수정</button></div></div>
         <p class="km-text">${esc(km.keyMessage)}</p><p class="tiny">AI 초안과 팀원의 의견을 함께 검토하여 완성한 메시지예요.</p></div>`
     : `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">AI가 제안한 메시지 초안</b>
           <div class="row" style="gap:8px">${km.draft ? `<button class="btn white sm" id="useDraft" style="height:30px">입력칸에 넣기</button>` : ""}<button class="btn white sm" id="reDraft" style="height:30px">↻ 다른 초안 받기</button></div></div>
-        <p class="km-text" id="draftTxt">${km.draft ? esc(km.draft) : done.length ? "AI가 자료와 팀원 의견을 읽고 초안을 만들고 있어요…" : "자료가 모이면 AI가 메시지 초안을 제안해요."}</p>
+        <p class="km-text" id="draftTxt">${km.draft ? esc(km.draft) : done.length ? "Took이 자료와 팀원 의견을 읽고 초안을 만들고 있어요…" : "자료가 모이면 Took이 메시지 초안을 제안해요."}</p>
         <p class="tiny">팀원 의견과 연결 자료를 확인한 후 최종 메시지를 직접 확정해 주세요.</p>
         <a class="link small" id="seeNotes" style="display:inline-block;margin-top:14px">${notesLabel(km)}</a></div>
       <h2 class="section-title" style="margin-top:40px">발표에서 전달할 핵심 주장</h2>
@@ -1086,7 +1086,7 @@ async function pageCompose(main, { soft }) {
       <p class="tiny" style="margin:14px 2px;color:var(--text-2)">이 문장은 팀이 직접 수정하고 확정하는 최종 발표 주장이에요.</p>`}
     <div class="row between" style="margin-top:44px;align-items:flex-end"><div><h2 class="section-title" style="margin:0">발표 목차</h2>
       <p class="section-sub" style="margin:6px 0 0">조사 소주제와 별개로 발표 순서와 흐름을 구성해요. 끌어서 순서를 바꿀 수 있어요.</p></div>
-      <button class="btn soft" id="sugO" style="width:170px;height:42px">✦ AI 목차 제안</button></div>
+      <button class="btn soft" id="sugO" style="width:220px;height:42px">✦ Took에게 목차 제안받기</button></div>
     <div style="height:14px"></div>
     <div id="ol">${items.map((o, n) => `<div class="outline-item" data-n="${n}" draggable="true">
       <span class="handle" title="끌어서 순서 바꾸기">⋮⋮</span>
