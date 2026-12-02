@@ -456,3 +456,4 @@ body.side-closed .logo-row .side-toggle { position: absolute; left: 50%; top: 1p
 body.side-closed .logo-row:hover .side-toggle { opacity: 1; pointer-events: auto; background: var(--field); }
 body.side-closed .logo-row .logo i { transition: opacity .12s; }
 body.side-closed .logo-row:hover .logo i { opacity: 0; }
+body.side-closed .logo-row .logo { padding: 4px 0 16px; }
