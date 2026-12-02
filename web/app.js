@@ -906,7 +906,6 @@ async function pageCheck(main) {
       <button class="btn" id="run2" style="width:180px">점검 시작하기</button></div>`;
     $("#run2").onclick = runCheck; return;
   }
-  const allOk = c.subtopics.length && c.subtopics.every((s) => s.state === "양호");
   const all = c.subtopics.flatMap((s) => s.issues.map((i) => ({ ...i, st: s.title })))
     .sort((a, b) => ISSUE_BAD.includes(b.issueType) - ISSUE_BAD.includes(a.issueType));
   main.innerHTML = head + `
@@ -918,13 +917,11 @@ async function pageCheck(main) {
         <div><span class="pop-ico bad">△</span><div><b class="small" style="color:var(--bad)">보완 필요</b><p class="tiny" style="color:var(--text-2)">자료 부족, 근거 부족, 관점 누락 등 조사를 추가해야 함</p></div></div></div></div>
     <div class="grid4">${c.subtopics.map((s, i) => `<div class="status-card"><div class="row between"><span class="num">${String(i + 1).padStart(2, "0")}</span><span class="pill ${stateCls(s.state)}" style="width:76px;justify-content:center">${esc(s.state)}</span></div>
       <b style="display:block;margin-top:14px">${esc(s.title)}</b><p class="small muted" style="margin:14px 0">자료 ${s.materialCount}건</p><p class="small muted">${esc(s.comment)}</p></div>`).join("")}</div>
-    <h2 class="section-title" style="margin-top:36px">확인이 필요한 항목</h2>
+    ${all.length ? `<h2 class="section-title" style="margin-top:36px">확인이 필요한 항목</h2>
     <p class="section-sub">Took이 짚어 준 부족한 부분을 확인하고, 팀원이 추가 조사 여부를 판단해요.</p>
-    ${all.length ? all.map((i) => `<div class="issue-row" data-iss="${i.id}"><span class="pill ${issueCls(i.issueType)}">${esc(i.issueType)}</span>
+    ${all.map((i) => `<div class="issue-row" data-iss="${i.id}"><span class="pill ${issueCls(i.issueType)}">${esc(i.issueType)}</span>
       <div class="grow"><b class="small" style="font-size:13.5px">${esc(i.st)}</b><p class="tiny" style="color:var(--text-2);margin-top:2px">${esc(i.reason)}</p></div>
-      <span class="link">보완 내용 보기 →</span></div>`).join("") : `<div class="all-ok"><span class="pop-ico ok">✓</span><div>
-        <b>${allOk ? "모든 소주제가 양호해요" : "지금은 확인이 필요한 항목이 없어요"}</b>
-        <p class="tiny" style="margin-top:6px;color:var(--text-2)">현재 자료에서 따로 보완할 부분을 찾지 못했어요. 자료를 더 모으면 다시 점검해 보세요.</p></div></div>`}`;
+      <span class="link">보완 내용 보기 →</span></div>`).join("")}` : ""}`;
   $("#run").onclick = runCheck;
   $("#help").onclick = () => $("#pop").classList.toggle("hidden");
   $("#popX").onclick = () => $("#pop").classList.add("hidden");
