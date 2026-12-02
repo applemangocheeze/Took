@@ -449,3 +449,10 @@ button.me:hover { background: var(--field); }
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%239A918A' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 2px center; }
 .ai-sel select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23D9573B' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); }
 .sel-empty { width: auto; }
+/* 사이드바 접힘: 평소엔 로고만, 로고에 마우스를 올리면 '열기' 버튼으로 바뀜 (제미나이 방식) */
+body.side-closed .logo-row { position: relative; flex-direction: row; justify-content: center; }
+body.side-closed .logo-row .side-toggle { position: absolute; left: 50%; top: 1px; transform: translateX(-50%); width: 36px; height: 36px; margin: 0;
+  opacity: 0; pointer-events: none; transition: opacity .12s; color: var(--text-2); }
+body.side-closed .logo-row:hover .side-toggle { opacity: 1; pointer-events: auto; background: var(--field); }
+body.side-closed .logo-row .logo i { transition: opacity .12s; }
+body.side-closed .logo-row:hover .logo i { opacity: 0; }

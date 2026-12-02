@@ -800,14 +800,13 @@ def _riss_read(c):
 
 def _wanted_kinds(issue_type, have_types):
     """빈 곳에 맞는 자료 종류: 관점 누락이면 지금 없는 종류만, 그 밖에는 학술·공공 먼저"""
-    if issue_type == "관점 누락":
-        k = [x for x in ("학술", "공공기관", "언론") if x not in (have_types or [])]
-        return k or ["학술", "공공기관"]
+    if issue_type == "관점 누락":                     # 한 곳 출처뿐 → 다른 곳 자료라면 종류는 상관없음
+        return ["언론", "학술", "공공기관"]
     return ["언론", "학술", "공공기관"]           # 주요 언론의 심층 기사 + 논문 + 기관 자료를 고르게
 
 
 GAP_GUIDE = {
-    "관점 누락": "지금 자료가 모두 같은 종류({have})라 다른 시각이 없다. 다른 종류의 자료(학술 연구·공공기관 보고서)로 새로운 관점·근거를 더해야 한다.",
+    "관점 누락": "지금 자료가 모두 한 곳({have})에서 나와 한쪽 시각뿐이다. 다른 언론사·연구·기관의 자료로 다른 관점을 더해야 한다.",
     "근거 부족": "주장을 뒷받침할 근거(수치·연구 결과·공식 통계)가 부족하다.",
     "조사 누락": "이 소주제에 정리된 자료가 아직 없다. 소주제의 핵심을 설명할 기본 근거가 필요하다.",
     "자료 주의": "오래된 자료가 있어 최근 자료로 확인해야 한다.",
@@ -926,7 +925,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
 - title: 자료 제목 (영어 논문이면 원제 그대로)
 - summary: 핵심 3줄 (한국어, 각 45자 이내, 자료에 있는 내용만. 수치·연구 결과가 있으면 포함)
 - why: 이 자료가 위 '부족한 이유'를 어떻게 채우는지 한 줄 (35자 이내). 부족한 이유와 직접 이어지게 쓴다.
-    예) 관점 누락(모두 언론): "언론 기사뿐인 소주제에 학술 연구 근거를 더해요"
+    예) 관점 누락(한 언론사 기사뿐): "한 언론사 기사뿐인 소주제에 다른 시각의 연구 근거를 더해요"
     예) 근거 부족: "재방문 의도 설문 결과로 '한계'를 수치로 보여줘요"
 - sourceType: 학술|공공기관|언론|블로그SNS|위키 중 하나 (논문·학위논문·학술지 = 학술, 정부·연구원·공공기관 보고서·통계 = 공공기관)
 형식: {{"items": [{{"id": "s1", "score": 5, "title": "...", "summary": ["...","...","..."], "why": "...", "sourceType": "학술"}}]}}
@@ -941,7 +940,8 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
         except (TypeError, ValueError):
             sc = 0
         st = x.get("sourceType") or c["kind"]
-        if sc < 3 or (issue_type == "관점 누락" and st in (have_types or [])):
+        pub = (c["publisher"] or c.get("venue") or "").strip()
+        if sc < 3 or (issue_type == "관점 누락" and pub and pub in (have_types or [])):    # 같은 곳 자료는 다시 추천하지 않음
             continue
         rank = (kinds.index(st) if st in kinds else len(kinds)) + (0 if re.search(r"[가-힣]", c["title"]) else 0.5)   # 같은 점수면 국내 자료 먼저
         scored.append((-sc, rank, -c.get("cited", 0), {

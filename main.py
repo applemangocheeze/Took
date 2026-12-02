@@ -973,8 +973,9 @@ def rule_issues(st, mats):
         if len(trust) < MIN_TRUST:
             why.append("언론·학술·공공기관 자료가 없어요")
         out.append(("보완 필요", "근거 부족", " · ".join(why)))
-    elif len({m.sourceType for m in done}) == 1:
-        out.append(("보완 필요", "관점 누락", f"자료 {len(done)}건이 모두 '{done[0].sourceType}' 출처예요"))
+    elif len(done) >= 2 and len({(m.publisher or "").strip() for m in done}) == 1 and (done[0].publisher or "").strip():
+        # 출처 종류가 같아도(예: 모두 언론) 여러 곳이면 괜찮음. 한 곳(같은 언론사·기관)에서만 나왔을 때만 관점 누락
+        out.append(("보완 필요", "관점 누락", f"자료 {len(done)}건이 모두 '{done[0].publisher.strip()}' 한 곳에서 나왔어요"))
     old = [m for m in done if "오래됨" in flags_of(m)]
     now_y = date.today().year
     if is_current_topic(st.title):                   # '현황·동향·시장·트렌드' 소주제는 2년 지난 자료도 오래된 것으로 봄
@@ -1174,8 +1175,9 @@ async def find_sources(issueId: str, s: Session = Depends(get_session), x_member
     have = {m.url for m in s.exec(select(Material).where(Material.roomId == room.id)).all() if m.url}
     have |= {x.url for x in s.exec(select(SourceSuggestion).where(SourceSuggestion.roomId == room.id)).all()}
     try:
-        sub_types = sorted({m.sourceType for m in s.exec(select(Material).where(Material.subtopicId == c.subtopicId)).all()
-                            if m.status == "완료" and m.sourceType}) if c.subtopicId else []
+        sub_mats = [m for m in s.exec(select(Material).where(Material.subtopicId == c.subtopicId)).all() if m.status == "완료"] if c.subtopicId else []
+        sub_types = sorted({(m.publisher or "").strip() for m in sub_mats if (m.publisher or "").strip()}) if c.issueType == "관점 누락" \
+            else sorted({m.sourceType for m in sub_mats if m.sourceType})
         found = await run_in_threadpool(lambda: ai.find_sources(room.topic, st.title if st else "", c.reason, c.question,
                                         to_list(c.keywords) if c.keywords else [], list(have),
                                         issue_type=c.issueType, have_types=sub_types))
