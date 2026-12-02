@@ -67,6 +67,44 @@ def health_ai():
     return ai.health()
 
 
+@app.get("/health/search", include_in_schema=False)
+def health_search(q: str = "팝업스토어 소비자"):
+    """서버에서 어떤 검색 사이트에 닿는지 확인 (키·개인정보 없음)"""
+    import re
+    import requests as rq
+    from urllib.parse import quote
+    qq = quote(q)
+    targets = {
+        "ddg": f"https://html.duckduckgo.com/html/?q={qq}",
+        "ddg_lite": f"https://lite.duckduckgo.com/lite/?q={qq}",
+        "openalex": f"https://api.openalex.org/works?search={qq}&per-page=5",
+        "riss": f"https://www.riss.kr/search/Search.do?isDetailSearch=N&searchGubun=true&viewYn=OP&query={qq}&colName=re_a_kor",
+        "dbpia": f"https://www.dbpia.co.kr/search/topSearch?searchOption=all&query={qq}",
+        "kci": f"https://www.kci.go.kr/kciportal/po/search/poTotalSearList.kci?sereArticleSearchBean.keyword={qq}",
+        "scienceon": f"https://scienceon.kisti.re.kr/srch/selectPORSrchArticleList.do?searchKeyword={qq}",
+        "daum_web": f"https://search.daum.net/search?w=web&q={qq}",
+        "scholar": f"https://scholar.google.com/scholar?hl=ko&q={qq}",
+        "bing_web": f"https://www.bing.com/search?q={qq}",
+        "brave": f"https://search.brave.com/search?q={qq}",
+        "semantic": f"https://api.semanticscholar.org/graph/v1/paper/search?query={qq}&limit=3",
+        "crossref": f"https://api.crossref.org/works?query={qq}&rows=3",
+        "naver_web": f"https://search.naver.com/search.naver?where=web&query={qq}",
+        "kosis": f"https://kosis.kr/search/search.do?query={qq}",
+    }
+    def one(kv):
+        k, u = kv
+        try:
+            r = rq.get(u, headers=ai.HEADERS, timeout=12)
+            links = re.findall(r'href="(https?://[^"#]+)"', r.text)
+            hosts = sorted({re.sub(r"^https?://([^/]+).*", r"\1", l) for l in links})[:25]
+            return k, {"status": r.status_code, "len": len(r.text), "hosts": hosts}
+        except Exception as e:
+            return k, {"err": f"{type(e).__name__}"}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as ex:
+        return dict(ex.map(one, targets.items()))
+
+
 @app.get("/", include_in_schema=False)
 def _home():
     return RedirectResponse("/app/" if os.path.isdir(WEB_DIR) else "/docs")
