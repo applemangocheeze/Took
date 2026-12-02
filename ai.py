@@ -878,7 +878,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     lst = "\n\n".join(f"[{k}]\n" + "\n".join(f"{k[0]}{n}. {c['title']}" for n, c in enumerate(g)) for k, g in groups.items() if g)
     pick, _ = ask_json([f"""발표 주제 "{topic}", 소주제 "{subtopic}".
 채워야 할 빈 곳: {issue_type} — {reason}. 질문: {question}
-아래 후보를 종류별로 보고, 종류마다 이 빈 곳을 직접 채울 가능성이 높은 것을 관련 높은 순으로 최대 4개씩 골라라.
+아래 후보를 종류별로 보고, 종류마다 이 빈 곳을 채울 가능성이 높은 것을 관련 높은 순으로 3~4개씩 골라라 (그 종류에 후보가 있으면 반드시 고른다).
 - 설득력 있는 자료: 주요 언론(종합일간지·경제지·방송사·통신사)의 심층·분석 기사, 국내 논문, 기관 보고서·통계.
 - 국내 자료를 우선하고, 해외 논문은 꼭 맞는 것만.
 - 주제·대상이 다른 것, 단순 행사 홍보·연예 기사, 목록·검색 페이지, 기관 홈 첫 화면은 빼라.
@@ -941,7 +941,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
         except (TypeError, ValueError):
             sc = 0
         st = x.get("sourceType") or c["kind"]
-        if sc < 4 or (issue_type == "관점 누락" and st in (have_types or [])):
+        if sc < 3 or (issue_type == "관점 누락" and st in (have_types or [])):
             continue
         rank = (kinds.index(st) if st in kinds else len(kinds)) + (0 if re.search(r"[가-힣]", c["title"]) else 0.5)   # 같은 점수면 국내 자료 먼저
         scored.append((-sc, rank, -c.get("cited", 0), {
@@ -949,12 +949,14 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
             "publishedAt": c.get("publishedAt"), "sourceType": st, "summary": [str(y) for y in (x.get("summary") or [])][:3],
             "why": x.get("why") or "", "body": c["text"][:2500]}))
     scored.sort(key=lambda t: t[:3])
-    out, kinds_used = [], {}
-    for t in scored:                                  # 종류가 한쪽으로 쏠리지 않게 (같은 종류는 2건까지 먼저)
-        k = t[3]["sourceType"]
-        if kinds_used.get(k, 0) < 1:
-            out.append(t[3]); kinds_used[k] = kinds_used.get(k, 0) + 1
-    out += [t[3] for t in scored if t[3] not in out]
+    good = [t[3] for t in scored if -t[0] >= 4]
+    out, used = [], set()
+    for x in good:                                    # 1) 종류마다 가장 좋은 것 하나씩 (기사·논문·기관이 섞이게)
+        if x["sourceType"] not in used:
+            out.append(x); used.add(x["sourceType"])
+    out += [x for x in good if x not in out]          # 2) 나머지 좋은 것
+    if len(out) < want:                               # 3) 그래도 모자라면, 아직 없는 종류의 3점짜리
+        out += [t[3] for t in scored if -t[0] == 3 and t[3]["sourceType"] not in used][:want - len(out)]
     out = out[:want]
     FIND_TRACE.update(kept=len(out))
     return out
