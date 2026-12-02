@@ -1151,6 +1151,19 @@ def check_result(s, roomId):
             "undecided": sum(1 for c in issues if c.active and not c.decision)}
 
 
+@app.post("/rooms/{roomId}/check/reset", summary="자료 점검 처음 상태로 (점검 결과·팀 판단·Took이 찾아온 자료 추천을 지움)")
+def reset_check(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    for c in s.exec(select(CheckIssue).where(CheckIssue.roomId == roomId)).all():
+        for g in s.exec(select(SourceSuggestion).where(SourceSuggestion.issueId == c.id)).all():
+            s.delete(g)
+        s.delete(c)
+    room.checkedAt = None
+    s.add(room); s.commit()
+    hub.notify(roomId, "check")
+    return {"reset": True}
+
+
 @app.get("/rooms/{roomId}/check", summary="④ 마지막 점검 결과 보기 (AI 다시 안 부름)")
 def get_check(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
     room_member(s, roomId, x_member_id)
