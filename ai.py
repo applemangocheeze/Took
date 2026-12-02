@@ -783,7 +783,7 @@ def _riss_read(c):
     pub = re.search(r"(학술지명|발행기관|학위수여대학)\s*</span>\s*<div[^>]*>\s*<p[^>]*>(.*?)</p>", txt, re.S)
     return {**c, "text": body[:4000], "publisher": re.sub(r"<[^>]+>|\s+", " ", (au.group(1) if au else "")).strip()[:60]
             or (re.sub(r"<[^>]+>", "", pub.group(2)).strip() if pub else "RISS"),
-            "publishedAt": f"{yr.group(1)}-01-01" if yr else None}
+            "publishedAt": yr.group(1) if yr else None}
 
 
 def _wanted_kinds(issue_type, have_types):
@@ -841,7 +841,8 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     if "학술" in kinds:
         jobs += [(_openalex, q) for q in pk + pe] + [(_riss, q) for q in pk[:2]] + [(_naver_web, q + " 논문") for q in pk[:2]]
     if "공공기관" in kinds:
-        jobs += [(_naver_web, q) for q in rp] + [(_naver_web, q + " 보고서 pdf") for q in pk[:1]]
+        jobs += [(_naver_web, q) for q in rp] + [(_naver_web, q + " 보고서 pdf") for q in pk[:2]] + [(_naver_web, q + " site:go.kr") for q in rp[:1]] \
+            + [(_naver_web, q + " 연구원 보고서") for q in rp[:1]]
     if "언론" in kinds:
         jobs += [(_news_search, q) for q in nw]
     cands, seen = [], set(u.split("#")[0] for u in exclude_urls)
@@ -857,7 +858,8 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     by_kind = {}
     for c in cands:
         by_kind[c["kind"]] = by_kind.get(c["kind"], 0) + 1
-    FIND_TRACE.update(cands=len(cands), byKind=by_kind)
+    FIND_TRACE.update(cands=len(cands), byKind=by_kind,
+                      publicSample=[(c["title"][:40], _host(c["url"])) for c in cands if c["kind"] == "공공기관"][:12])
     if not cands:
         return []
 
