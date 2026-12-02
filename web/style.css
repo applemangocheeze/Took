@@ -457,3 +457,11 @@ body.side-closed .logo-row:hover .side-toggle { opacity: 1; pointer-events: auto
 body.side-closed .logo-row .logo i { transition: opacity .12s; }
 body.side-closed .logo-row:hover .logo i { opacity: 0; }
 body.side-closed .logo-row .logo { padding: 4px 0 16px; }
+/* 팀원 관리 (팀장만): 팀장 넘기기 · 내보내기 */
+.member-row { gap: 10px; }
+.mem-act { height: 30px; padding: 0 12px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--text-2); background: #fff; border: 1px solid var(--border); }
+.mem-act:hover { color: var(--text); border-color: #D9D2CC; }
+.mem-act.danger { color: var(--bad); }
+.mem-act.danger:hover { border-color: #F3B7AE; background: var(--bad-soft); }
+.role-tag { width: 56px; margin-left: 6px; margin-right: 8px; text-align: center; font-size: 12px; color: var(--text-2); }
+.role-tag.owner { color: var(--primary-dark); font-weight: 700; }

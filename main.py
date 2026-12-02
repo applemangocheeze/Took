@@ -203,7 +203,16 @@ def room_member(s: Session, room_id: str, member_id: Optional[str]):
     m = s.get(Member, member_id) if member_id else None
     if not m or m.roomId != room_id:
         err(403, "not_member", "이름을 입력하고 입장해 주세요")
+    if m.role == REMOVED:
+        err(403, "removed", "팀장이 이 프로젝트에서 내보냈어요. 다시 참여하려면 초대 링크로 들어와 주세요")
     return room, m
+
+
+REMOVED = "내보냄"                                 # 팀장이 내보낸 팀원 (올린 자료·의견은 이름과 함께 남김)
+
+
+def active_members(s, room_id):
+    return [m for m in s.exec(select(Member).where(Member.roomId == room_id).order_by(Member.joinedAt)).all() if m.role != REMOVED]
 
 
 def subtopics_of(s, room_id):
@@ -263,7 +272,7 @@ def current_user(s, token):
 def memberships(s, user):
     out = {}
     for m in s.exec(select(Member).where(Member.userId == user.id).order_by(Member.joinedAt)).all():
-        if s.get(Room, m.roomId):
+        if s.get(Room, m.roomId) and m.role != REMOVED:
             out.setdefault(m.roomId, m.id)
     return [{"roomId": r, "memberId": m} for r, m in out.items()]
 
@@ -342,6 +351,46 @@ def patch_room(roomId: str, body: RoomPatch, s: Session = Depends(get_session), 
     hub.notify(roomId, "room")
     return {"roomId": room.id, "title": room.title, "courseName": room.courseName, "dueDate": room.dueDate,
             "guideText": room.guideText, "guideFileName": room.guideFileName}
+
+
+@app.delete("/rooms/{roomId}/members/{memberId}", summary="팀원 내보내기 (팀장만 · 올린 자료와 의견은 남음)")
+def remove_member(roomId: str, memberId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, me = room_member(s, roomId, x_member_id)
+    if room.isDemo:
+        err(403, "demo", "데모 프로젝트에서는 팀원을 내보낼 수 없어요")
+    if me.role != "방 만든 사람":
+        err(403, "owner_only", "팀장만 팀원을 내보낼 수 있어요")
+    m = s.get(Member, memberId)
+    if not m or m.roomId != roomId or m.role == REMOVED:
+        err(404, "member_not_found", "팀원을 찾을 수 없어요")
+    if m.id == me.id:
+        err(400, "self", "팀장은 스스로 나갈 수 없어요. 먼저 팀장을 넘겨 주세요")
+    for a in s.exec(select(SubtopicAssignee).where(SubtopicAssignee.memberId == m.id)).all():
+        s.delete(a)                              # 맡은 소주제에서는 빠짐
+    m.role = REMOVED
+    s.add(m); s.commit()
+    hub.notify(roomId, "members")
+    return {"removed": m.id}
+
+
+class OwnerIn(BaseModel):
+    memberId: str
+
+
+@app.post("/rooms/{roomId}/owner", summary="팀장 넘기기 (팀장만)")
+def transfer_owner(roomId: str, body: OwnerIn, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, me = room_member(s, roomId, x_member_id)
+    if room.isDemo:
+        err(403, "demo", "데모 프로젝트에서는 팀장을 바꿀 수 없어요")
+    if me.role != "방 만든 사람":
+        err(403, "owner_only", "팀장만 팀장을 넘길 수 있어요")
+    m = s.get(Member, body.memberId)
+    if not m or m.roomId != roomId or m.role == REMOVED or m.id == me.id:
+        err(404, "member_not_found", "팀원을 찾을 수 없어요")
+    m.role, me.role = "방 만든 사람", "팀원"
+    s.add(m); s.add(me); s.commit()
+    hub.notify(roomId, "members")
+    return {"owner": m.id}
 
 
 @app.delete("/rooms/{roomId}", summary="프로젝트 삭제 (방 만든 사람만 · 자료·의견·점검 결과 모두 삭제)")
@@ -469,7 +518,7 @@ def join_info(inviteCode: str, s: Session = Depends(get_session)):
     room = s.exec(select(Room).where(Room.inviteCode == inviteCode)).first()
     if not room:
         err(404, "room_not_found", "링크가 만료됐어요")
-    members = s.exec(select(Member).where(Member.roomId == room.id)).all()
+    members = active_members(s, room.id)
     return {"roomId": room.id, "title": room.title, "courseName": room.courseName, "topic": room.topic,
             "dueDate": room.dueDate, "dDay": d_day(room),
             "members": [{"id": m.id, "displayName": m.displayName, "role": m.role} for m in members]}
@@ -543,13 +592,13 @@ def my_rooms(body: MyRoomsIn, s: Session = Depends(get_session), x_user_token: s
     for mid in dict.fromkeys(ids):
         m = s.get(Member, mid)
         room = s.get(Room, m.roomId) if m else None
-        if not room or room.id in seen:
+        if not room or room.id in seen or m.role == REMOVED:
             continue
         seen.add(room.id)
         st = stage_of(s, room)
         out.append({"roomId": room.id, "memberId": m.id, "title": room.title, "courseName": room.courseName,
                     "dueDate": room.dueDate, "dDay": d_day(room), "stage": st, "stageLabel": STEPS[st - 1],
-                    "memberCount": len(s.exec(select(Member).where(Member.roomId == room.id)).all()),
+                    "memberCount": len(active_members(s, room.id)),
                     "isDemo": room.isDemo, "isOwner": m.role == "방 만든 사람" and not room.isDemo, "plan": room.plan or "free"})
     out.sort(key=lambda r: (r["dDay"] is None, r["dDay"] if r["dDay"] is not None else 0))
     return {"rooms": out}
@@ -568,6 +617,8 @@ def join(inviteCode: str, body: JoinIn, s: Session = Depends(get_session), x_use
     if user:                                     # 이미 참여한 사람은 그대로 들어가기 (다른 기기에서 와도)
         old = s.exec(select(Member).where(Member.roomId == room.id, Member.userId == user.id)).first()
         if old:
+            if old.role == REMOVED:              # 내보내진 사람이 초대 링크로 다시 오면 팀원으로 복귀
+                old.role = "팀원"; s.add(old); s.commit(); hub.notify(room.id, "members")
             return {"roomId": room.id, "memberId": old.id, "title": room.title}
     m = Member(roomId=room.id, displayName=(user.nickname if user else body.displayName.strip()) or "팀원",
                userId=user.id if user else None)
@@ -1573,7 +1624,7 @@ def export(roomId: str, fmt: str = "md", s: Session = Depends(get_session), x_me
 @app.get("/rooms/{roomId}/dashboard", summary="홈 대시보드 (D-day · 소주제별 상태·담당 · 팀이 직접 한 것)")
 def dashboard(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
     room, me = room_member(s, roomId, x_member_id)
-    members = s.exec(select(Member).where(Member.roomId == roomId)).all()
+    members = active_members(s, roomId)
     mats = s.exec(select(Material).where(Material.roomId == roomId).order_by(Material.createdAt.desc())).all()
     issues = s.exec(select(CheckIssue).where(CheckIssue.roomId == roomId, CheckIssue.active == True)).all()  # noqa: E712
     notes = s.exec(select(MaterialNote).join(Material).where(Material.roomId == roomId)).all()

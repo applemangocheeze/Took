@@ -237,7 +237,7 @@ async function route(soft = false) {
       else await pageHome(main);
     }
   } catch (e) {
-    if (String(e.message).includes("입장")) { store.setMember(ROOM, ""); toast(e.message); return go("#/"); }
+    if (String(e.message).includes("입장") || String(e.message).includes("내보냈어요")) { const r0 = ROOM; ROOM = null; store.removeMember(r0); toast(e.message); return go("#/"); }
     if (ROOM && String(e.message).includes("만료")) { store.removeMember(ROOM); toast("삭제되었거나 없는 프로젝트예요"); return go("#/"); }
     main.innerHTML = `<div class="empty">${esc(e.message)}<br><br><a class="link" href="#/">홈으로</a></div>`;
   }
@@ -397,7 +397,10 @@ async function pageSettings(main, { query }) {
         <button class="btn soft sm" id="reSug" type="button" style="height:36px">↻ 다시 추천받기</button></div></div>
       ${DASH.subtopics.length ? DASH.subtopics.map((x, i) => `<div class="kw-row"><span class="num">${String(i + 1).padStart(2, "0")}</span><div class="grow"><b class="small" style="font-size:14px">${esc(x.title)}</b>
         <div class="kw-chips">${(x.keywords || []).length ? x.keywords.map((k) => `<span class="kw">${esc(k)}</span>`).join("") : '<span class="tiny">키워드 없음</span>'}</div></div></div>`).join("")
-        : `<p class="small muted" style="margin-top:16px">아직 소주제가 없어요.</p>`}</div>`}
+        : `<p class="small muted" style="margin-top:16px">아직 소주제가 없어요.</p>`}</div>
+      <div class="card row between" style="margin-top:16px;padding:20px 26px"><div><h3 style="font-size:16px">팀원 관리</h3>
+        <p class="small muted" style="margin-top:6px">초대 링크를 공유하고${DASH.me.role === "방 만든 사람" ? ", 팀장 넘기기·팀원 내보내기를 할 수 있어요" : " 참여 중인 팀원을 볼 수 있어요"}.</p></div>
+        <a class="btn ghost sm" href="#/r/${ROOM}/invite" style="height:36px">팀원 보기 →</a></div>`}
     <div class="row" style="justify-content:flex-end;gap:12px;margin-top:14px">
       <a class="btn ghost" href="#/r/${ROOM}" style="width:138px">취소</a>
       <button class="btn" form="f" type="submit" style="width:160px">저장하고 다음 →</button></div>`;
@@ -422,9 +425,12 @@ async function pageInvite(main, { query }) {
       <div class="row" style="margin:40px 0 18px;gap:50px"><b style="font-size:15px">참여 중인 팀원</b><span class="small muted">현재 ${DASH.members.length}명</span></div>
       ${DASH.members.map((m) => {
         const owner = m.role === "방 만든 사람", me = m.id === DASH.me.id;
+        const canManage = DASH.me.role === "방 만든 사람" && !DASH.room.isDemo && !me;
         return `<div class="row member-row"><span class="avatar">${me ? "나" : initial(m.displayName)}</span>
-        <b class="grow small">${owner ? "프로젝트 생성자" : esc(m.displayName)}${me ? " (나)" : owner ? ` · ${esc(m.displayName)}` : ""}</b>
-        <span class="small muted" style="margin-right:50px">${owner ? "관리자" : "팀원"}</span></div>`;
+        <b class="grow small">${esc(m.displayName)}${me ? " (나)" : ""}</b>
+        ${canManage ? `<button class="mem-act" data-owner="${m.id}" data-name="${esc(m.displayName)}">팀장 넘기기</button>
+          <button class="mem-act danger" data-kick="${m.id}" data-name="${esc(m.displayName)}">내보내기</button>` : ""}
+        <span class="role-tag ${owner ? "owner" : ""}">${owner ? "팀장" : "팀원"}</span></div>`;
       }).join("")}
       <div class="row small muted" style="padding:10px 10px"><span class="avatar">＋</span>팀원이 참여하면 이곳에 표시돼요</div>
     </div>
@@ -432,6 +438,16 @@ async function pageInvite(main, { query }) {
     <div class="row" style="justify-content:flex-end;gap:12px;margin-top:30px"><a class="btn ghost" href="#/r/${ROOM}/settings${q}" style="width:138px">← 이전 단계</a>
       <a class="btn" href="#/r/${ROOM}" style="width:138px">프로젝트 홈으로 →</a></div>`;
   $("#copy").onclick = () => copyText(url);
+  const ask = (title, body, okLabel, danger, run) => {
+    openLayer(`<div class="modal" style="width:min(380px,92vw);padding:36px 28px 24px"><h3>${title}</h3>
+      <p class="small muted" style="margin:14px 0 24px;line-height:1.7">${body}</p>
+      <div class="row" style="gap:8px"><button class="btn grow ${danger ? "danger-btn" : ""}" id="memOk">${okLabel}</button><button class="btn ghost" data-x style="width:90px">취소</button></div></div>`);
+    $("#memOk").onclick = async () => { try { await run(); closeLayerQuiet(); route(true); } catch (e) { toast(e.message); } };
+  };
+  $$("[data-owner]").forEach((b) => (b.onclick = () => ask("팀장 넘기기", `<b>${b.dataset.name}</b> 님에게 팀장을 넘길까요?<br>넘기면 나는 팀원이 되고, 팀원 내보내기·프로젝트 삭제는 새 팀장만 할 수 있어요.`,
+    "팀장 넘기기", false, async () => { await api("POST", `/rooms/${ROOM}/owner`, { memberId: b.dataset.owner }); toast(`${b.dataset.name} 님이 팀장이 됐어요`); })));
+  $$("[data-kick]").forEach((b) => (b.onclick = () => ask("팀원 내보내기", `<b>${b.dataset.name}</b> 님을 이 프로젝트에서 내보낼까요?<br>올린 자료와 의견은 그대로 남고, 맡은 소주제에서는 빠져요. 초대 링크로 다시 들어올 수 있어요.`,
+    "내보내기", true, async () => { await api("DELETE", `/rooms/${ROOM}/members/${b.dataset.kick}`); toast(`${b.dataset.name} 님을 내보냈어요`); })));
 }
 async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast("링크를 복사했어요"); }
