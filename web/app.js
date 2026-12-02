@@ -669,7 +669,7 @@ async function pageRoles(main) {
       <span class="num">${String(i + 1).padStart(2, "0")}</span><b class="grow" style="font-size:14px">${esc(s.title)}</b>
       <div class="assign-box">${s.assignees.length ? `${s.assignees.map((a) => `<span class="chip">${esc(a.displayName)}<button data-rm="${s.id}" data-mem="${a.id}" title="빼기">×</button></span>`).join("")}
           <label class="plus-sel">+<select data-add="${s.id}"><option value=""></option>${options(s)}</select></label>`
-        : `<select class="sel-empty" data-add="${s.id}"><option value="">담당자 선택 ▾</option>${options(s)}</select>`}</div>
+        : `<select class="sel-empty" data-add="${s.id}"><option value="">담당자 선택</option>${options(s)}</select>`}</div>
       <span class="pill ${s.assignees.length ? "" : "gray"}" style="width:72px;justify-content:center;height:30px">${s.assignees.length ? "지정 완료" : "미배정"}</span></div>`).join("")
       : `<div class="empty">소주제가 없어요. <a class="link" href="#/r/${ROOM}/plan">조사 계획</a>에서 먼저 정해 주세요.</div>`}
     <div class="card row between" style="background:var(--field);margin-top:28px;height:72px">
@@ -963,9 +963,9 @@ function renderSuggestions(i) {
   const head = `<div class="row" style="gap:8px;margin-top:40px;align-items:center"><h2 class="section-title" style="margin:0">Took이 찾아온 근거 자료</h2><span class="pill sm pro-pill">Pro</span></div>`;
   if (i.plan !== "pro") {
     box.innerHTML = head + `<div class="card sg-lock"><div class="grow"><b class="small" style="font-size:14px">빈 곳을 채울 자료를 Took이 직접 찾아와요</b>
-      <p class="tiny" style="margin-top:8px;color:var(--text-2)">검색·본문 읽기·요약에 AI를 많이 써서 Pro 플랜에서 쓸 수 있어요. 찾아온 자료는 미리 읽어 보고, 담을지는 팀이 정해요.</p></div>
+</div>
       <button class="btn sm" id="proTry" style="height:40px;width:170px">Pro 체험하기</button></div>
-      <p class="tiny" style="margin-top:8px">시연용이에요. 결제 없이 이 프로젝트를 Pro로 바꿔요.</p>`;
+`;
     $("#proTry").onclick = async () => { await api("POST", `/rooms/${ROOM}/plan`, { plan: "pro" }); toast("이 프로젝트가 Pro가 됐어요"); i.plan = "pro"; setPlan("pro"); renderSuggestions(i); };
     return;
   }
@@ -1073,8 +1073,8 @@ async function pageCompose(main, { soft }) {
     <div class="page-head"><div><h1 class="title"><em>발표 구성</em></h1><p class="sub">수집한 조사 자료를 바탕으로 발표 흐름을 정리해 보세요.</p></div>
       <button class="btn soft" id="exp" style="width:190px">발표 개요 내보내기 ↗</button></div>
     ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><div class="row" style="gap:8px"><button class="btn white sm" id="reDraft" style="height:30px">↻ 다시 제안받기</button><button class="btn white sm" id="editKm" style="height:30px">메시지 수정</button></div></div>
-        <p class="km-text">${esc(km.keyMessage)}</p><p class="tiny">AI 초안과 팀원의 의견을 함께 검토하여 완성한 메시지예요.</p></div>`
-    : `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">AI가 제안한 메시지 초안</b>
+        <p class="km-text">${esc(km.keyMessage)}</p><p class="tiny">Took의 초안과 팀원의 의견을 함께 검토하여 완성한 메시지예요.</p></div>`
+    : `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">Took이 제안한 메시지 초안</b>
           <div class="row" style="gap:8px">${km.draft ? `<button class="btn white sm" id="useDraft" style="height:30px">입력칸에 넣기</button>` : ""}<button class="btn white sm" id="reDraft" style="height:30px">↻ 다른 초안 받기</button></div></div>
         <p class="km-text" id="draftTxt">${km.draft ? esc(km.draft) : done.length ? "Took이 자료와 팀원 의견을 읽고 초안을 만들고 있어요…" : "자료가 모이면 Took이 메시지 초안을 제안해요."}</p>
         <p class="tiny">팀원 의견과 연결 자료를 확인한 후 최종 메시지를 직접 확정해 주세요.</p>
@@ -1082,7 +1082,7 @@ async function pageCompose(main, { soft }) {
       <h2 class="section-title" style="margin-top:40px">발표에서 전달할 핵심 주장</h2>
       <p class="section-sub">발표에서 강조할 한 가지 주장을 정하고, 조사 근거로 뒷받침해 보세요.</p>
       <div class="card"><p class="tiny" style="color:var(--text);font-weight:600;margin-bottom:12px">우리 팀이 정한 주장</p>
-        <textarea class="input bare" id="km" placeholder="AI 초안과 팀원 의견을 참고해 우리 팀의 주장을 써 주세요.">${esc(km.keyMessage || "")}</textarea>
+        <textarea class="input bare" id="km" placeholder="Took의 초안과 팀원 의견을 참고해 우리 팀의 주장을 써 주세요.">${esc(km.keyMessage || "")}</textarea>
         <div class="row" style="justify-content:flex-end"><button class="btn sm" id="saveKm" style="height:36px;width:100px">메시지 저장</button></div></div>
       <p class="tiny" style="margin:14px 2px;color:var(--text-2)">이 문장은 팀이 직접 수정하고 확정하는 최종 발표 주장이에요.</p>`}
     <div class="row between" style="margin-top:44px;align-items:flex-end"><div><h2 class="section-title" style="margin:0">발표 목차</h2>
@@ -1130,7 +1130,7 @@ async function pageCompose(main, { soft }) {
     catch (e) { closeLayerQuiet(); return toast(e.message); }
     if (!sug.length) { closeLayerQuiet(); return toast("자료가 더 모이면 제안할 수 있어요"); }
     const has = items.some((x) => x.title.trim());
-    openLayer(`<div class="modal wide"><div class="row between"><h3 style="margin:0">✦ AI가 제안한 발표 목차</h3><button class="close" data-x>✕</button></div>
+    openLayer(`<div class="modal wide"><div class="row between"><h3 style="margin:0">✦ Took이 제안한 발표 목차</h3><button class="close" data-x>✕</button></div>
       <p class="small muted" style="margin:6px 0 16px">출발점이에요. 가져온 뒤 제목·설명·순서·연결 자료를 팀이 직접 고쳐 주세요.</p>
       <div class="sug-list">${sug.map((o, n) => `<div class="sug-item"><span class="num">${String(n + 1).padStart(2, "0")}</span><div class="grow"><b class="small">${esc(o.title)}</b>
         <p class="tiny" style="margin-top:4px;color:var(--text-2)">${esc(o.description)}</p></div><span class="pill gray sm">자료 ${o.materialIds.length}건</span></div>`).join("")}</div>

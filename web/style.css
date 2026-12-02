@@ -444,3 +444,8 @@ button.me:hover { background: var(--field); }
 .all-ok b { color: var(--ok); font-size: 15px; }
 .all-ok .pop-ico { flex-shrink: 0; }
 .all-ok .pop-ico { background: #fff; }
+/* 선택 상자: 사파리 기본 ⇕ 화살표 대신 아래 화살표 하나 */
+.sel-empty, .ai-sel select { -webkit-appearance: none; appearance: none; padding-right: 18px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%239A918A' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 2px center; }
+.ai-sel select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23D9573B' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E"); }
+.sel-empty { width: auto; }
