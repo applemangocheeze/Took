@@ -515,6 +515,29 @@ def suggest_outline(topic, key_message, subtopics, materials):
     return out
 
 
+# ── ⑤ 개요 내보내기: 목차마다 '무슨 내용을 말할지' 자료를 요약해 채우기 ──
+def outline_details(topic, key_message, items):
+    """items: [{"key","title","description","materials":[{"title","summary"}]}] → {key: [세부 내용 2~4줄]}"""
+    if FAKE:
+        return {it["key"]: [s for m in it["materials"] for s in (m["summary"] or "").split("\n")[:1] if s][:3] or [it.get("description") or ""]
+                for it in items}
+    body = "\n\n".join(f"[{it['key']}] 목차: {it['title']}" + (f" ({it['description']})" if it.get("description") else "") + "\n"
+                       + ("\n".join(f"  - 자료 「{m['title']}」: {(m['summary'] or '').replace(chr(10), ' / ')}" for m in it["materials"])
+                          or "  - (연결된 자료 없음)") for it in items)
+    data, _ = ask_json([f"""대학생 발표 "{topic}"의 개요를 정리한다. 팀의 핵심 메시지: "{key_message or '(없음)'}"
+목차마다 '발표에서 말할 세부 내용'을 2~4줄로 써라.
+- 연결된 자료의 실제 내용(수치·사례·주장)을 요약해서 쓴다. 자료 제목을 나열하지 마라.
+- 한 줄은 50자 이내, '~임/~함' 같은 개조식 말투.
+- 자료에 없는 수치·사실을 지어내지 마라. 자료가 없으면 목차 설명을 바탕으로 말할 방향만 1~2줄.
+형식: {{"o1": ["...", "..."], "o2": ["..."]}}
+{body}"""], temperature=0.2)
+    out = {}
+    for it in items:
+        v = data.get(it["key"])
+        out[it["key"]] = [str(x)[:90] for x in v if str(x).strip()][:4] if isinstance(v, list) else []
+    return out
+
+
 # ── Pro: 빈 곳을 채울 근거 자료 찾아오기 (구글 검색 → 본문 읽기 → 요약·추천 이유) ──
 SKIP_HOSTS = ("blog.naver.com", "m.blog.naver.com", "tistory.com", "brunch.co.kr", "velog.io", "post.naver.com",
               "youtube.com", "youtu.be", "instagram.com", "facebook.com", "namu.wiki")
@@ -654,104 +677,266 @@ def _daum_news(query):
     return out[:10]
 
 
-def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want=3):
-    """→ [{url,title,publisher,publishedAt,sourceType,summary[3],why,body}]  (팀이 '담기'를 눌러야 자료함에 들어감)"""
-    if FAKE:
-        return [{"url": f"https://example.com/news/{i}", "title": f"가짜 근거 기사 {i}", "publisher": "가짜일보", "publishedAt": "2025-05-0" + str(i),
-                 "sourceType": "언론", "summary": ["첫째 줄", "둘째 줄", "셋째 줄"], "why": f"'{subtopic}'의 빈 곳을 채워요",
-                 "body": "가짜 본문입니다. " * 30} for i in range(1, want + 1)]
-    from concurrent.futures import ThreadPoolExecutor
-    from google.genai import types
-    lead_txt = "; ".join(f"{l.get('title')}({l.get('hint')})" for l in (leads or []) if isinstance(l, dict))
-    prompt = f"""대학생 팀플 발표 주제 "{topic}"의 소주제 "{subtopic}"에 근거가 부족하다.
-부족한 이유: {reason}
-생각해 볼 질문: {question}
-찾아볼 방향: {lead_txt}
-구글 검색으로 이 빈 곳을 채울 한국어 자료를 찾아라. 최근 3년 이내의 언론 기사, 학술 논문, 공공기관 자료를 우선하고 블로그·홍보글은 제외한다.
-찾은 자료마다 '제목 | 출처 | 어떤 빈 곳을 채우는지'를 한 줄씩 5개 적어라."""
-    urls = []
-    global GROUNDING_OK, LAST_ERROR
-    if GROUNDING_OK:                                 # 1순위: 구글 검색 연결 (유료 키에서만 됨)
-        try:
-            cfg = types.GenerateContentConfig(tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.2)
-            resp = client().models.generate_content(model=MODEL, contents=[prompt], config=cfg)
-            gm = resp.candidates[0].grounding_metadata if resp and resp.candidates else None
-            uris = [ch.web.uri for ch in (getattr(gm, "grounding_chunks", None) or []) if getattr(ch, "web", None) and ch.web.uri]
-            with ThreadPoolExecutor(6) as ex:
-                urls = list(ex.map(_resolve, uris[:10]))
-        except Exception as e:
-            LAST_ERROR = f"find_sources grounding {type(e).__name__}: {str(e)[:200]}"
-            print("[자료 찾기] 구글 검색 연결 안 됨 → 뉴스 검색으로", LAST_ERROR, flush=True)
-            if any(c in str(e) for c in ("429", "RESOURCE_EXHAUSTED", "not available", "PERMISSION", "400")):
-                GROUNDING_OK = False
-    if not urls:                                     # 2순위: AI가 검색어를 만들고 → 다음(Daum) 뉴스 검색 결과를 읽음
-        qd, _ = ask_json([f"""대학생 팀플 발표 주제 "{topic}"의 소주제 "{subtopic}"에 근거가 부족하다. 부족한 이유: {reason}
-찾아볼 방향: {lead_txt}
-이 빈 곳을 채울 뉴스 기사를 찾기 위한 한국어 검색어 4개를 만들어라.
-뉴스 검색창에 넣을 짧은 검색어로, 각 2~3단어, 핵심 명사 위주(예: "팝업스토어 폐점", "팝업스토어 피로감"), 서로 다른 관점.
-형식: {{"queries": ["...", "...", "...", "..."]}}"""], temperature=0)
-        queries = [q for q in (qd.get("queries") or []) if isinstance(q, str)][:4] or [f"{topic} {subtopic}"]
-        hits = []
-        SEARCH_TRACE.clear()
-        with ThreadPoolExecutor(4) as ex:
-            for found in ex.map(_news_search, queries):
-                hits += [h for h in found if h[0] not in [x[0] for x in hits] and h[0] not in exclude_urls]
-        if hits:                                     # 제목만 보고 관련 있는 기사부터 고르기 (본문을 다 읽기 전에 거름)
-            lst = "\n".join(f"{k}. {t}" for k, (u, t) in enumerate(hits))
-            pk, _ = ask_json([f"""발표 주제 "{topic}", 소주제 "{subtopic}"의 빈 곳({reason})을 채울 뉴스를 고른다.
-아래 기사 제목 중 이 소주제와 직접 관련 있는 것만 관련 높은 순으로 최대 7개 번호를 골라라. 관련 없으면 빼라.
-형식: {{"pick": [0, 3]}}
-{lst}"""], temperature=0)
-            raw = pk.get("pick") if isinstance(pk, dict) else pk
-            idx = []
-            for i in (raw if isinstance(raw, list) else []):
-                try:
-                    i = int(str(i).strip().rstrip("."))
-                except ValueError:
-                    continue
-                if 0 <= i < len(hits) and i not in idx:
-                    idx.append(i)
-            chosen = [hits[i] for i in idx]
-            with ThreadPoolExecutor(6) as ex:                # 구글 뉴스로 고른 기사 → 같은 제목의 다음 뉴스 기사로 읽기
-                urls = list(ex.map(_real_url, chosen))
-            urls = [u for u in urls if u]
-        FIND_TRACE.update(queries=queries, hits=len(hits), picked=len(idx) if hits else 0, pickRaw=str(pk)[:120] if hits else "",
-                          sample=[h[0][:60] for h in hits[:3]], sources=dict(SEARCH_TRACE), resolved=len(urls))
-    seen, cand = set(exclude_urls), []
-    for u in urls:
-        key = u.split("#")[0]
-        if key in seen or any(h in u for h in SKIP_HOSTS):
+# ── 학술·공공 자료 검색 ─────────────────────────────
+PUBLIC_HOST = re.compile(r"(\.go\.kr|\.re\.kr|\.or\.kr|\.ac\.kr|kosis\.kr|kdi\.re\.kr|kocca\.kr|kca\.go\.kr|korcham\.net|"
+                         r"kiet\.re\.kr|kisdi\.re\.kr|keei\.re\.kr|seoul\.go\.kr|si\.re\.kr|nl\.go\.kr|nanet\.go\.kr)$")
+ACADEMIC_HOST = re.compile(r"(kci\.go\.kr|riss\.kr|dbpia\.co\.kr|scienceon\.kisti\.re\.kr|koreascience\.kr|doi\.org|"
+                           r"e-jcr\.org|kiss\.kstudy\.com|earticle\.net|sciencedirect\.com|springer\.com|tandfonline\.com|"
+                           r"wiley\.com|mdpi\.com|jstor\.org|researchgate\.net|semanticscholar\.org)$")
+
+
+def _host(u):
+    return re.sub(r"^https?://([^/:?#]+).*", r"\1", u).lower()
+
+
+def _openalex(query, lang_ko=True):
+    """OpenAlex(전 세계 논문 색인, 무료) → 초록이 있는 논문 후보"""
+    try:
+        r = requests.get("https://api.openalex.org/works", params={
+            "search": query, "per-page": 12, "filter": "has_abstract:true,from_publication_date:2012-01-01",
+            "select": "id,doi,title,publication_date,primary_location,authorships,abstract_inverted_index,type,language,cited_by_count",
+            "mailto": "took-team@example.com"}, headers=HEADERS, timeout=TIMEOUT)
+        works = r.json().get("results", [])
+    except Exception:
+        return []
+    out = []
+    for w in works:
+        inv = w.get("abstract_inverted_index") or {}
+        pos = sorted((i, word) for word, idx in inv.items() for i in idx)
+        abstract = " ".join(word for _, word in pos)
+        loc = w.get("primary_location") or {}
+        src = (loc.get("source") or {}).get("display_name") or ""
+        url = loc.get("landing_page_url") or w.get("doi") or w.get("id")
+        if not (w.get("title") and abstract and url):
             continue
-        seen.add(key); cand.append(key)
+        authors = [a.get("author", {}).get("display_name") for a in (w.get("authorships") or [])][:3]
+        out.append({"url": url, "title": re.sub(r"<[^>]+>", "", w["title"]).strip(), "kind": "학술",
+                    "publisher": ", ".join(a for a in authors if a) or src, "venue": src,
+                    "publishedAt": w.get("publication_date"), "text": abstract, "cited": w.get("cited_by_count") or 0})
+    return out
+
+
+def _naver_web(query):
+    """네이버 웹 검색 → 공공기관·학술 사이트 링크만 (보고서·통계·논문)"""
+    try:
+        from urllib.parse import quote
+        html = requests.get(f"https://search.naver.com/search.naver?where=web&query={quote(query)}", headers=HEADERS, timeout=TIMEOUT).text
+    except Exception:
+        return []
+    out, seen = [], set()
+    for attrs, inner in re.findall(r"<a\b([^>]*)>(.*?)</a>", html, re.S):
+        h = re.search(r'href="(https?://[^"]+)"', attrs)
+        if not h:
+            continue
+        u = h.group(1).replace("&amp;", "&")
+        host = _host(u)
+        title = re.sub(r"<[^>]+>|&[a-z#0-9]+;", " ", inner).strip()
+        title = re.sub(r"\s+", " ", title)
+        if len(title) < 8 or not re.search(r"[가-힣A-Za-z]", title) or u in seen or "naver" in host:
+            continue
+        kind = "학술" if ACADEMIC_HOST.search(host) else "공공기관" if PUBLIC_HOST.search(host) or u.lower().endswith(".pdf") else ""
+        if kind:
+            seen.add(u)
+            out.append({"url": u, "title": title[:120], "kind": kind, "publisher": "", "publishedAt": None, "text": ""})
+    return out[:10]
+
+
+def _riss(query):
+    """RISS(국내 학위·학술 논문) 검색 결과 → 상세 페이지 후보"""
+    try:
+        from urllib.parse import quote
+        html = requests.get(f"https://www.riss.kr/search/Search.do?isDetailSearch=N&searchGubun=true&viewYn=OP&query={quote(query)}"
+                            f"&colName=re_a_kor&pageScale=10", headers=HEADERS, timeout=TIMEOUT).text
+    except Exception:
+        return []
+    out, seen = [], set()
+    for attrs, inner in re.findall(r"<a\b([^>]*)>(.*?)</a>", html, re.S):
+        h = re.search(r'href="([^"]*DetailView[^"]*control_no=[^"]+)"', attrs)
+        if not h:
+            continue
+        u = h.group(1).replace("&amp;", "&")
+        u = u if u.startswith("http") else "https://www.riss.kr" + u
+        cn = re.search(r"control_no=([A-Za-z0-9]+)", u)
+        title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>|&[a-z#0-9]+;", " ", inner)).strip()
+        if not cn or cn.group(1) in seen or len(title) < 8:
+            continue
+        seen.add(cn.group(1))
+        out.append({"url": u, "title": title[:150], "kind": "학술", "publisher": "", "publishedAt": None, "text": ""})
+    return out[:8]
+
+
+def _riss_read(c):
+    """RISS 상세 페이지 → 초록·저자·발행연도"""
+    try:
+        html = requests.get(c["url"], headers=HEADERS, timeout=TIMEOUT).text
+    except Exception:
+        return c
+    txt = re.sub(r"<script.*?</script>|<style.*?</style>", " ", html, flags=re.S)
+    m = re.search(r"(국문\s*초록|초록|Abstract)[^<]*</[^>]+>(.*?)(</div>\s*</div>|목차|참고문헌)", txt, re.S)
+    body = re.sub(r"<[^>]+>", " ", m.group(2)) if m else ""
+    body = re.sub(r"\s+", " ", body).strip()
+    if len(body) < 150:
+        import trafilatura
+        body = trafilatura.extract(html) or ""
+    au = re.search(r"저자.*?<p[^>]*>(.*?)</p>", txt, re.S)
+    yr = re.search(r"발행연도.*?(\d{4})", re.sub(r"<[^>]+>", " ", txt), re.S)
+    pub = re.search(r"(학술지명|발행기관|학위수여대학)\s*</span>\s*<div[^>]*>\s*<p[^>]*>(.*?)</p>", txt, re.S)
+    return {**c, "text": body[:4000], "publisher": re.sub(r"<[^>]+>|\s+", " ", (au.group(1) if au else "")).strip()[:60]
+            or (re.sub(r"<[^>]+>", "", pub.group(2)).strip() if pub else "RISS"),
+            "publishedAt": f"{yr.group(1)}-01-01" if yr else None}
+
+
+def _wanted_kinds(issue_type, have_types):
+    """빈 곳에 맞는 자료 종류: 관점 누락이면 지금 없는 종류만, 그 밖에는 학술·공공 먼저"""
+    if issue_type == "관점 누락":
+        k = [x for x in ("학술", "공공기관", "언론") if x not in (have_types or [])]
+        return k or ["학술", "공공기관"]
+    if issue_type in ("근거 부족", "조사 누락"):
+        return ["학술", "공공기관", "언론"]
+    return ["학술", "공공기관"]
+
+
+GAP_GUIDE = {
+    "관점 누락": "지금 자료가 모두 같은 종류({have})라 다른 시각이 없다. 다른 종류의 자료(학술 연구·공공기관 보고서)로 새로운 관점·근거를 더해야 한다.",
+    "근거 부족": "주장을 뒷받침할 근거(수치·연구 결과·공식 통계)가 부족하다.",
+    "조사 누락": "이 소주제에 정리된 자료가 아직 없다. 소주제의 핵심을 설명할 기본 근거가 필요하다.",
+    "자료 주의": "오래된 자료가 있어 최근 자료로 확인해야 한다.",
+    "출처 확인": "원출처가 불분명한 자료가 있어 1차 출처(연구·기관 자료)로 확인해야 한다.",
+}
+
+
+def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want=3, issue_type="", have_types=()):
+    """→ [{url,title,publisher,publishedAt,sourceType,summary[3],why,body}]  (팀이 '담기'를 눌러야 자료함에 들어감)
+    빈 곳에 맞는 종류(학술·공공기관 우선)를 여러 곳에서 넓게 찾고, 본문·초록을 읽어 그 빈 곳을 실제로 채우는 것만 남김."""
+    kinds = _wanted_kinds(issue_type, have_types)
+    if FAKE:
+        return [{"url": f"https://example.com/paper/{i}", "title": f"가짜 학술 논문 {i}", "publisher": "가짜학회", "publishedAt": "2024-05-0" + str(i),
+                 "sourceType": kinds[0], "summary": ["첫째 줄", "둘째 줄", "셋째 줄"], "why": f"'{subtopic}'에 {kinds[0]} 관점을 더해요",
+                 "body": "가짜 초록입니다. " * 30} for i in range(1, want + 1)]
+    from concurrent.futures import ThreadPoolExecutor
+    global LAST_ERROR
+    lead_txt = "; ".join(f"{l.get('title')}({l.get('hint')})" for l in (leads or []) if isinstance(l, dict))
+    gap = GAP_GUIDE.get(issue_type, "").format(have=", ".join(have_types) or "-")
+    FIND_TRACE.clear(); FIND_TRACE.update(kinds=kinds, issue=issue_type)
+
+    # 1) 검색어: 빈 곳(이유·질문)에 딱 맞게, 논문용(한·영)과 보고서용을 따로
+    qd, _ = ask_json([f"""대학생 발표 주제 "{topic}"의 소주제 "{subtopic}"에서 부족한 점을 채울 자료를 찾는다.
+문제 종류: {issue_type} — {gap}
+부족한 이유: {reason}
+팀이 답해야 할 질문: {question}
+찾아볼 방향: {lead_txt}
+필요한 자료 종류: {', '.join(kinds)}
+위 빈 곳을 '직접' 채울 자료를 찾기 위한 검색어를 만들어라.
+- paper_ko: 국내 논문 검색용 한국어 검색어 3개 (학술 용어, 2~4단어. 예: "팝업스토어 소비자 경험", "체험 마케팅 재방문 의도")
+- paper_en: 해외 논문 검색용 영어 검색어 2개 (예: "pop-up store consumer experience")
+- report: 공공기관·연구원 보고서·통계 검색용 한국어 검색어 2개 (예: "팝업스토어 소비자 인식 조사 보고서")
+- news: 뉴스 검색어 2개 (2~3단어)
+형식: {{"paper_ko": [], "paper_en": [], "report": [], "news": []}}"""], temperature=0)
+    g = lambda k: [q for q in (qd.get(k) or []) if isinstance(q, str) and q.strip()]
+    pk, pe, rp, nw = g("paper_ko")[:3] or [f"{topic} {subtopic}"], g("paper_en")[:2], g("report")[:2], g("news")[:2]
+    FIND_TRACE.update(queries={"ko": pk, "en": pe, "report": rp, "news": nw})
+
+    # 2) 여러 곳에서 후보 모으기
+    jobs = []
+    if "학술" in kinds:
+        jobs += [(_openalex, q) for q in pk + pe] + [(_riss, q) for q in pk[:2]] + [(_naver_web, q + " 논문") for q in pk[:2]]
+    if "공공기관" in kinds:
+        jobs += [(_naver_web, q) for q in rp] + [(_naver_web, q + " 보고서 pdf") for q in pk[:1]]
+    if "언론" in kinds:
+        jobs += [(_news_search, q) for q in nw]
+    cands, seen = [], set(u.split("#")[0] for u in exclude_urls)
+    with ThreadPoolExecutor(8) as ex:
+        for fn, res in zip([j[0] for j in jobs], ex.map(lambda j: j[0](j[1]), jobs)):
+            for c in res:
+                if isinstance(c, tuple):                                   # 뉴스 검색은 (주소, 제목)
+                    c = {"url": c[0], "title": c[1], "kind": "언론", "publisher": "", "publishedAt": None, "text": ""}
+                key = c["url"].split("#")[0]
+                if key in seen or any(h in key for h in SKIP_HOSTS):
+                    continue
+                seen.add(key); cands.append(c)
+    by_kind = {}
+    for c in cands:
+        by_kind[c["kind"]] = by_kind.get(c["kind"], 0) + 1
+    FIND_TRACE.update(cands=len(cands), byKind=by_kind)
+    if not cands:
+        return []
+
+    # 3) 제목으로 1차 고르기 (관련 높은 순, 종류가 고르게)
+    lst = "\n".join(f"{k}. [{c['kind']}] {c['title']}" for k, c in enumerate(cands[:80]))
+    pick, _ = ask_json([f"""발표 주제 "{topic}", 소주제 "{subtopic}".
+채워야 할 빈 곳: {issue_type} — {reason}. 질문: {question}
+필요한 자료 종류: {', '.join(kinds)} (앞에 있을수록 우선)
+아래 후보 중 이 빈 곳을 직접 채울 가능성이 높은 것을 관련 높은 순으로 최대 10개 골라라.
+주제와 대상이 다른 것(다른 업종·다른 나라의 무관한 연구 등)은 빼라.
+형식: {{"pick": [3, 0, 7]}}
+{lst}"""], temperature=0)
+    idx = []
+    for i in (pick.get("pick") or []):
+        try:
+            i = int(str(i).strip().rstrip("."))
+        except ValueError:
+            continue
+        if 0 <= i < len(cands) and i not in idx:
+            idx.append(i)
+    chosen = [cands[i] for i in idx][:10]
+    FIND_TRACE.update(picked=len(chosen))
+
+    # 4) 본문·초록 읽기
+    def read(c):
+        if c["text"]:
+            return c
+        if "riss.kr" in c["url"]:
+            return _riss_read(c)
+        u = _real_url((c["url"], c["title"])) if c["url"].startswith("gnews:") else c["url"]
+        if not u:
+            return c
+        i = extract_url(u)
+        return {**c, "url": u, "text": i.get("text") or "", "title": c["title"] if c["kind"] != "언론" else (i.get("title") or c["title"]),
+                "publisher": c["publisher"] or i.get("publisher") or "", "publishedAt": c["publishedAt"] or i.get("publishedAt")}
     with ThreadPoolExecutor(6) as ex:
-        infos = list(ex.map(lambda u: (u, extract_url(u)), cand[:8]))
-    ok = [(u, i) for u, i in infos if len(i.get("text") or "") >= MIN_TEXT][:6]
-    FIND_TRACE.update(grounding=GROUNDING_OK, cand=len(cand), readable=len(ok))
+        got = list(ex.map(read, chosen))
+    ok = [c for c in got if len(c.get("text") or "") >= (150 if c["kind"] == "학술" else MIN_TEXT)]
+    FIND_TRACE.update(readable=len(ok))
     if not ok:
         return []
-    body = "\n\n".join(f"[s{k + 1}] 제목: {i.get('title')}\n본문: {(i.get('text') or '')[:1800]}" for k, (u, i) in enumerate(ok))
-    data, _ = ask_json([f"""소주제 "{subtopic}"에 부족한 점: {reason}
+
+    # 5) 읽고 판단: 이 빈 곳을 '실제로' 채우는지, 어떻게 채우는지
+    body = "\n\n".join(f"[s{k + 1}] 종류: {c['kind']} / 제목: {c['title']} / 출처: {c.get('venue') or c['publisher']}\n내용: {c['text'][:1800]}"
+                         for k, c in enumerate(ok))
+    data, _ = ask_json([f"""대학생 발표 주제 "{topic}", 소주제 "{subtopic}".
+이 소주제의 문제: {issue_type} — {gap}
+부족한 이유(점검 결과 그대로): {reason}
+팀이 답해야 할 질문: {question}
 아래 자료마다 판단하라. JSON으로만 답한다.
-- fits: 발표 주제 "{topic}"를 직접 다루면서 이 빈 곳을 실제로 채우는 자료면 true. 다른 업계·다른 대상 이야기이거나, 단순 행사 홍보·광고면 false
-- title: 기사·자료 제목(원래 제목 그대로, 사이트 이름 빼고)
-- summary: 핵심 3줄 (각 40자 이내, 본문에 있는 내용만)
-- why: 어떤 빈 곳을 어떻게 채우는지 한 줄 (25자 이내, 예: "폐기물 증가 수치로 '한계'를 보여줘요")
-- sourceType: 공공기관|학술|언론|블로그SNS|위키|영상 중 하나
-- publisher: 언론사·기관·학회 이름
-형식: {{"items": [{{"id": "s1", "fits": true, "title": "...", "summary": ["...","...","..."], "why": "...", "sourceType": "언론", "publisher": "..."}}]}}
+- score: 1~5. 5 = 위 '부족한 이유'와 '질문'을 이 자료로 바로 채울 수 있음. 주제·대상이 다르면 1~2.
+- title: 자료 제목 (영어 논문이면 원제 그대로)
+- summary: 핵심 3줄 (한국어, 각 45자 이내, 자료에 있는 내용만. 수치·연구 결과가 있으면 포함)
+- why: 이 자료가 위 '부족한 이유'를 어떻게 채우는지 한 줄 (35자 이내). 부족한 이유와 직접 이어지게 쓴다.
+    예) 관점 누락(모두 언론): "언론 기사뿐인 소주제에 학술 연구 근거를 더해요"
+    예) 근거 부족: "재방문 의도 설문 결과로 '한계'를 수치로 보여줘요"
+- sourceType: 학술|공공기관|언론|블로그SNS|위키 중 하나 (논문·학위논문·학술지 = 학술, 정부·연구원·공공기관 보고서·통계 = 공공기관)
+형식: {{"items": [{{"id": "s1", "score": 5, "title": "...", "summary": ["...","...","..."], "why": "...", "sourceType": "학술"}}]}}
 자료:
 {body}"""], temperature=0)
     by = {str(x.get("id")): x for x in (data.get("items") or []) if isinstance(x, dict)}
-    out = []
-    for k, (u, i) in enumerate(ok):
+    scored = []
+    for k, c in enumerate(ok):
         x = by.get(f"s{k + 1}") or {}
-        if not x.get("fits"):
+        try:
+            sc = int(x.get("score") or 0)
+        except (TypeError, ValueError):
+            sc = 0
+        st = x.get("sourceType") or c["kind"]
+        if sc < 4 or (issue_type == "관점 누락" and st in (have_types or [])):
             continue
-        out.append({"url": u, "title": x.get("title") or i.get("title") or u, "publisher": i.get("publisher") or x.get("publisher") or "",
-                    "publishedAt": i.get("publishedAt"), "sourceType": x.get("sourceType") or "", "summary": (x.get("summary") or [])[:3],
-                    "why": x.get("why") or "", "body": (i.get("text") or "")[:2500]})
-        if len(out) >= want:
-            break
+        rank = kinds.index(st) if st in kinds else len(kinds)
+        scored.append((-sc, rank, -c.get("cited", 0), {
+            "url": c["url"], "title": x.get("title") or c["title"], "publisher": c["publisher"] or c.get("venue") or "",
+            "publishedAt": c.get("publishedAt"), "sourceType": st, "summary": [str(y) for y in (x.get("summary") or [])][:3],
+            "why": x.get("why") or "", "body": c["text"][:2500]}))
+    scored.sort(key=lambda t: t[:3])
+    out = [t[3] for t in scored][:want]
+    FIND_TRACE.update(kept=len(out))
     return out
 
 

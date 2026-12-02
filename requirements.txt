@@ -9,3 +9,5 @@ youtube-transcript-api
 google-genai
 psycopg[binary]
 olefile
+python-docx
+reportlab

@@ -421,3 +421,21 @@ button.me:hover { background: var(--field); }
 .search-in .input { padding-left: 44px; }
 .search-in .s-ico { position: absolute; left: 15px; top: 50%; transform: translateY(-50%); width: 19px; height: 19px; color: var(--text-3); pointer-events: none; display: flex; }
 .search-in .s-ico svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.fmt-list { display: flex; flex-direction: column; gap: 8px; text-align: left; }
+.fmt-opt { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border: 1.5px solid var(--border); border-radius: 12px; cursor: pointer; }
+.fmt-opt:has(input:checked) { border-color: var(--primary); background: var(--primary-softer); }
+.fmt-opt input { accent-color: var(--primary); width: 16px; height: 16px; margin: 0; }
+.fmt-opt span { display: flex; flex-direction: column; } .fmt-opt b { font-size: 14px; } .fmt-opt small { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.kw-row { display: flex; gap: 14px; align-items: flex-start; padding: 16px 0; border-top: 1px solid var(--border); margin-top: 14px; }
+.kw-row + .kw-row { margin-top: 0; }
+.kw-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.kw { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 999px; background: var(--field); border: 1px solid var(--border); font-size: 12px; color: var(--text-2); line-height: 1; }
+/* 동그라미·알약 안 글자 세로 가운데 (프리텐다드는 글자가 살짝 위로 뜸 → 아래로 보정) */
+.num, .avatar, .count, .plan-pill, .kw, .pill, .chip { padding-top: 1.5px; }
+.pill.big { padding-top: 1.5px; }
+.tag { padding: 4px 9px 2px; }
+.count { padding-top: 2.5px; }
+.pill, .tag, .num, .avatar, .count, .plan-pill, .kw, .chip, .step .dot { line-height: 1; justify-content: center; }
+.tag { padding: 3.5px 9px 2.5px; }
+.avatar { padding-top: 0.5px; } .avatar.sm { padding-top: 1px; }
+.kw { padding-top: 0.5px; } .pill { padding-top: 1px; } .pill.sm { padding-top: 2px; } .pill.big { padding-top: 1.5px; }

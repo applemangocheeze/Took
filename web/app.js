@@ -369,6 +369,11 @@ async function pageNew(main) {
     ${projectForm()}
     <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn" form="f" type="submit" style="width:160px">프로젝트 생성 →</button></div>`;
   bindGuideFile();
+  if ($("#reSug")) $("#reSug").onclick = async () => {
+    progressModal("소주제를 다시 추천하고 있어요", "발표 주제와 과제 안내문을 참고하고 있어요. 자료가 담긴 소주제와 직접 만든 소주제는 그대로 둬요.");
+    try { await api("POST", `/rooms/${ROOM}/plan/suggest`, {}); closeLayerQuiet(); planDraft = null; toast("소주제를 다시 추천받았어요. 확인하고 저장해 주세요"); go(`#/r/${ROOM}/plan`); }
+    catch (e) { closeLayerQuiet(); toast(e.message); }
+  };
   $("#f").onsubmit = async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target));
@@ -386,6 +391,13 @@ async function pageSettings(main, { query }) {
     <h1 class="title" style="margin-top:12px">${flowTitle(isNew)}</h1>
     <p class="sub" style="margin-top:14px">${isNew ? "프로젝트 정보를 입력하면 팀원을 초대할 수 있어요." : "프로젝트 정보를 수정하고 팀원을 초대할 수 있어요."}</p>${steps(1)}
     ${projectForm(r)}
+    ${isNew ? "" : `<div class="card" style="margin-top:22px;padding:24px 26px"><div class="row between" style="align-items:flex-start;gap:16px"><div>
+        <h3 style="font-size:16px">조사 소주제와 검색 키워드</h3><p class="small muted" style="margin-top:6px">자료를 찾을 때 이 키워드로 검색해 보세요.</p></div>
+        <div class="row" style="gap:8px;flex-shrink:0"><a class="btn ghost sm" href="#/r/${ROOM}/plan" style="height:36px">소주제 고치기</a>
+        <button class="btn soft sm" id="reSug" type="button" style="height:36px">↻ AI 소주제 다시 추천받기</button></div></div>
+      ${DASH.subtopics.length ? DASH.subtopics.map((x, i) => `<div class="kw-row"><span class="num">${String(i + 1).padStart(2, "0")}</span><div class="grow"><b class="small" style="font-size:14px">${esc(x.title)}</b>
+        <div class="kw-chips">${(x.keywords || []).length ? x.keywords.map((k) => `<span class="kw">${esc(k)}</span>`).join("") : '<span class="tiny">키워드 없음</span>'}</div></div></div>`).join("")
+        : `<p class="small muted" style="margin-top:16px">아직 소주제가 없어요.</p>`}</div>`}
     <div class="row" style="justify-content:flex-end;gap:12px;margin-top:14px">
       <a class="btn ghost" href="#/r/${ROOM}" style="width:138px">취소</a>
       <button class="btn" form="f" type="submit" style="width:160px">저장하고 다음 →</button></div>`;
@@ -596,13 +608,15 @@ async function pagePlan(main, { soft }) {
         <button class="btn" id="sug" style="width:210px">AI 추천받기 ✦</button></div>`}
     <div class="row between" style="margin-top:30px;align-items:flex-end"><div><h2 class="section-title" style="margin:0">${has ? "조사 소주제 및 추천 검색 키워드" : "조사 소주제"}</h2>
       <p class="section-sub" style="margin:8px 0 0">${has ? "AI 추천은 수정할 수 있으며, 처음부터 직접 작성해도 돼요." : "AI 추천을 받거나 소주제를 직접 추가해 보세요."}</p></div>
-      ${aiN ? `<span class="small" style="color:var(--primary-dark);font-weight:700">✦ AI 추천 소주제 ${aiN}개가 생성되었어요</span>` : ""}</div>
+      <div class="row" style="gap:14px">${aiN ? `<span class="small" style="color:var(--primary-dark);font-weight:700">✦ AI 추천 소주제 ${aiN}개</span>` : ""}
+        ${has ? `<button class="btn soft sm" id="sug" style="height:36px">↻ AI 소주제 다시 추천받기</button>` : ""}</div></div>
     <div id="list" style="margin-top:20px">${has ? items.map(planItem).join("") :
       `<div class="empty soft-empty">아직 조사 소주제가 없어요. &nbsp;AI 추천받기를 누르면 추천 목록이 나타나요.</div>`}</div>
     <button class="btn ghost block" id="add" style="margin-top:12px">＋ &nbsp;${has ? "소주제 추가" : "소주제 직접 추가하기"}</button>
     <div class="row" style="justify-content:flex-end;margin-top:36px"><button class="btn" id="next" style="width:190px">역할 분담 →</button></div>`;
   if ($("#sug")) $("#sug").onclick = async () => {
-    progressModal("소주제를 추천하고 있어요", "발표 주제와 과제 안내문을 참고하고 있어요.");
+    if (has) await saveDraft(false);              // 팀이 고친 내용부터 저장 (자료가 있는 소주제·직접 쓴 소주제는 그대로 남음)
+    progressModal("소주제를 추천하고 있어요", "발표 주제와 과제 안내문을 참고하고 있어요. 자료가 담긴 소주제와 직접 만든 소주제는 그대로 둬요.");
     try {
       const res = await api("POST", `/rooms/${ROOM}/plan/suggest`, {});
       planDraft = { room: ROOM, items: res.subtopics.map((s) => ({ id: s.id, title: s.title, keywords: s.keywords, aiSuggested: s.aiSuggested })) };
@@ -957,17 +971,17 @@ function renderSuggestions(i) {
   const list = i.suggestions.filter((x) => x.state !== "skipped");
   box.innerHTML = head + `<p class="section-sub">빈 곳을 채울 만한 자료를 찾아와요. 미리보기로 읽어 보고, 담을지는 팀이 정해요.</p>
     ${list.length ? list.map((x) => `<div class="card sg-card" data-sg="${x.id}">
-        <div class="row" style="gap:8px"><span class="tag">${esc(x.kind)}</span><span class="tiny">${esc([x.publisher, fmtDot(x.publishedAt)].filter(Boolean).join(" · "))}</span></div>
+        <div class="row" style="gap:8px"><span class="tag ${x.kind === "논문" || x.kind === "기관" ? "src trust" : ""}">${esc(x.kind)}</span><span class="tiny">${esc([x.publisher, x.publishedAt ? fmtDot(x.publishedAt) : ""].filter(Boolean).join(" · "))}</span></div>
         <b class="sg-title">${esc(x.title)}</b>
         <div class="row between" style="margin-top:12px;gap:12px"><span class="tiny" style="color:var(--text-2)">✦ 추천 이유 · ${esc(x.why)}</span>
           <div class="row" style="gap:8px;flex-shrink:0"><button class="btn ghost sm" data-pv="${x.id}" style="height:32px">미리보기 →</button>
           ${x.state === "added" ? `<span class="pill sm ok" style="height:32px">✓ 자료함에 담음</span>` : `<button class="btn sm" data-add="${x.id}" style="height:32px">＋ 담기</button>`}</div></div></div>`).join("")
       : `<div class="card sg-lock"><div class="grow"><b class="small" style="font-size:14px">${i.suggestions.length ? "찾아온 자료를 모두 넘겼어요" : "아직 찾아온 자료가 없어요"}</b>
-          <p class="tiny" style="margin-top:8px;color:var(--text-2)">AI가 검색하고 본문을 읽어 빈 곳을 채우는 자료만 골라와요. 20초쯤 걸려요.</p></div></div>`}
+          <p class="tiny" style="margin-top:8px;color:var(--text-2)">논문·공공기관 보고서를 먼저 찾고, 초록과 본문을 읽어 이 빈 곳을 채우는 자료만 골라와요. 1분쯤 걸려요.</p></div></div>`}
     <button class="btn ${list.length ? "ghost" : ""} sm" id="sgFind" style="height:40px;margin-top:14px">${list.length ? "↻ 다른 자료 더 찾기" : "✦ AI로 근거 자료 찾기"}</button>
     <p class="tiny" style="margin-top:10px">AI가 찾은 자료는 참고용이에요. 원문을 확인한 뒤 담아 주세요.</p>`;
   $("#sgFind").onclick = async () => {
-    progressModal("근거 자료를 찾고 있어요", "검색한 자료의 본문을 읽고, 이 빈 곳을 채우는지 확인하고 있어요. 20초쯤 걸려요.", "AI 자료 찾는 중 · · ·");
+    progressModal("근거 자료를 찾고 있어요", "논문·기관 보고서를 검색하고, 초록과 본문을 읽어 이 빈 곳을 실제로 채우는지 확인하고 있어요. 1분쯤 걸려요.", "AI 자료 찾는 중 · · ·");
     try {
       const n = await api("POST", `/check-issues/${i.id}/find-sources`);
       closeLayerQuiet();
@@ -1171,12 +1185,25 @@ async function pageCompose(main, { soft }) {
   };
   $("#exp").onclick = async () => {
     await saveOutline();
-    const ex = await api("GET", `/rooms/${ROOM}/export`);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([ex.markdown], { type: "text/markdown" })); a.download = ex.filename; a.click();
-    openLayer(`<div class="modal" style="width:min(344px,92vw);padding:40px 28px 26px"><h3>발표 개요 내보내기 완료</h3>
-      <p class="muted small" style="margin:18px 0 22px">발표 개요가 성공적으로 내보내졌어요.</p>
-      <div class="kv export-list"><div>✓ 팀이 확정한 핵심 메시지</div><div>✓ 발표 목차와 각 목차의 주요 내용</div><div>✓ 목차별 연결된 조사 자료</div><div>✓ 참고문헌 및 출처 목록</div></div>
-      <button class="btn" data-x style="width:118px;margin-top:4px">확인</button></div>`);
+    const FMT = [["pdf", "PDF", "바로 보거나 인쇄하기 좋아요"], ["docx", "Word (.docx)", "한글·워드에서 고쳐 쓰기 좋아요"], ["md", "Markdown (.md)", "노션·깃허브에 붙여 넣기 좋아요"]];
+    openLayer(`<div class="modal" style="width:min(400px,92vw);padding:34px 28px 26px"><h3>발표 개요 내보내기</h3>
+      <p class="muted small" style="margin:10px 0 20px">핵심 메시지, 목차별 세부 내용, 참고문헌을 한 파일로 정리해요.</p>
+      <div class="fmt-list">${FMT.map(([k, l, d], n) => `<label class="fmt-opt"><input type="radio" name="fmt" value="${k}" ${n === 0 ? "checked" : ""}><span><b>${l}</b><small>${d}</small></span></label>`).join("")}</div>
+      <div class="row" style="margin-top:22px;gap:8px"><button class="btn grow" id="expGo">내보내기</button><button class="btn ghost" data-x style="width:90px">취소</button></div></div>`);
+    $("#expGo").onclick = async () => {
+      const fmt = $("input[name=fmt]:checked").value;
+      progressModal("발표 개요를 정리하고 있어요", "목차마다 연결한 자료를 읽고 세부 내용을 요약하고 있어요.");
+      try {
+        const ex = await api("GET", `/rooms/${ROOM}/export?fmt=${fmt}`);
+        const bin = atob(ex.base64), arr = new Uint8Array(bin.length);
+        for (let k = 0; k < bin.length; k++) arr[k] = bin.charCodeAt(k);
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([arr], { type: ex.mime })); a.download = ex.filename; a.click();
+        openLayer(`<div class="modal" style="width:min(344px,92vw);padding:40px 28px 26px"><h3>발표 개요 내보내기 완료</h3>
+          <p class="muted small" style="margin:18px 0 22px">${esc(ex.filename)} 파일을 받았어요.</p>
+          <div class="kv export-list"><div>✓ 팀이 확정한 핵심 메시지</div><div>✓ 발표 목차와 목차별 세부 내용</div><div>✓ 참고문헌 (APA 방식 정렬)</div></div>
+          <button class="btn" data-x style="width:118px;margin-top:4px">확인</button></div>`);
+      } catch (e) { closeLayerQuiet(); toast(e.message); }
+    };
   };
 }

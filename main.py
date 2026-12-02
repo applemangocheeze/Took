@@ -18,6 +18,7 @@ import hmac
 import secrets
 import json
 import os
+import re
 import threading
 import time
 from datetime import date, datetime, timezone
@@ -1149,9 +1150,14 @@ async def find_sources(issueId: str, s: Session = Depends(get_session), x_member
     have = {m.url for m in s.exec(select(Material).where(Material.roomId == room.id)).all() if m.url}
     have |= {x.url for x in s.exec(select(SourceSuggestion).where(SourceSuggestion.roomId == room.id)).all()}
     try:
-        found = await run_in_threadpool(ai.find_sources, room.topic, st.title if st else "", c.reason, c.question,
-                                        to_list(c.keywords) if c.keywords else [], list(have))
-    except Exception:
+        sub_types = sorted({m.sourceType for m in s.exec(select(Material).where(Material.subtopicId == c.subtopicId)).all()
+                            if m.status == "완료" and m.sourceType}) if c.subtopicId else []
+        found = await run_in_threadpool(lambda: ai.find_sources(room.topic, st.title if st else "", c.reason, c.question,
+                                        to_list(c.keywords) if c.keywords else [], list(have),
+                                        issue_type=c.issueType, have_types=sub_types))
+    except Exception as e:
+        ai.LAST_ERROR = f"find_sources {type(e).__name__}: {str(e)[:200]}"
+        print("[자료 찾기 오류]", ai.LAST_ERROR, flush=True)
         err(503, "ai_busy", "자료를 찾지 못했어요. 잠시 후 다시 눌러 주세요")
     for f in found:
         s.add(SourceSuggestion(roomId=room.id, issueId=c.id, url=f["url"], title=f["title"], publisher=f["publisher"],
@@ -1350,11 +1356,26 @@ def put_outline(roomId: str, body: OutlineIn, s: Session = Depends(get_session),
     return outline_out(s, roomId)
 
 
+def _ref_date(m):
+    d = m.publishedAt or ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and m.sourceType in ("언론", "블로그SNS", "영상"):
+        return f"{d[:4]}, {int(d[5:7])}월 {int(d[8:10])}일"          # 기사·영상: 연, 월 일
+    return d[:4] if d[:4].isdigit() else "n.d."
+
+
 def reference_line(m):
-    """참고문헌 한 줄: 발행처 (연도). 제목. URL"""
-    year = (m.publishedAt or "")[:4] or "n.d."
-    who = m.publisher or m.sourceType or "출처 미상"
-    return f"{who} ({year}). {m.title}." + (f" {m.url}" if m.url else "")
+    """참고문헌 한 줄 (APA 7판 방식): 저자·발행처. (연도[, 월 일]). 제목. URL"""
+    title = (m.title or "제목 없음").strip().rstrip(".")
+    who = (m.publisher or "").strip().rstrip(".")
+    if who:
+        return f"{who}. ({_ref_date(m)}). {title}." + (f" {m.url}" if m.url else "")
+    return f"{title}. ({_ref_date(m)})." + (f" {m.url}" if m.url else "")      # 저자가 없으면 제목을 맨 앞에
+
+
+def ref_sort_key(m):
+    """한글 저자 먼저 가나다순 → 영문 저자 ABC순 (같은 저자는 연도순)"""
+    lead = ((m.publisher or "").strip() or (m.title or "")).strip()
+    return (0 if re.match(r"[가-힣]", lead) else 1, lead.lower(), m.publishedAt or "", m.title or "")
 
 
 @app.get("/rooms/{roomId}/outline", summary="⑤ 발표 목차 + 참고문헌 자동 정리")
@@ -1373,29 +1394,126 @@ def outline_out(s, roomId):
             used[m.id] = m
         items.append({"id": o.id, "orderNo": o.orderNo, "title": o.title, "description": o.description,
                       "materials": [{"id": m.id, "title": m.title, "sourceType": m.sourceType} for m in ms]})
-    refs = sorted(used.values(), key=lambda m: (m.publisher or m.sourceType or "힣", m.publishedAt or ""))
+    refs = sorted(used.values(), key=ref_sort_key)
     return {"items": items, "references": [reference_line(m) for m in refs]}
 
 
-@app.get("/rooms/{roomId}/export", summary="⑤ 발표 개요 내보내기 (마크다운 글)")
-def export(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
-    room, _ = room_member(s, roomId, x_member_id)
-    o = outline_out(s, roomId)
+def export_data(s, room):
+    """내보내기 내용: 핵심 메시지 · 목차(세부 내용은 연결 자료를 AI가 요약) · 참고문헌"""
     km = key_message_out(s, room)
-    lines = [f"# {room.title}", f"{room.courseName} · 마감 {room.dueDate or '-'}", "",
-             "## 팀이 확정한 핵심 메시지", km["keyMessage"] or "(아직 없음)"]
-    if km["label"]:
-        lines.append(f"> 근거 검토: {km['label']}")
-    lines += ["", "## 발표 목차"]
-    for it in o["items"]:
-        lines.append(f"{it['orderNo']}. **{it['title']}**" + (f" — {it['description']}" if it["description"] else ""))
-        for m in it["materials"]:
-            lines.append(f"   - {m['title']} ({m['sourceType'] or '출처 미상'})")
-    lines += ["", "## 참고문헌"] + [f"- {r}" for r in o["references"]]
-    qs = questions(roomId, s, x_member_id)["questions"]
-    if qs:
-        lines += ["", "## 발표 전 답해 볼 질문"] + [f"- {q['question']}" for q in qs]
-    return {"filename": f"{room.title}_발표개요.md", "markdown": "\n".join(lines)}
+    rows = []
+    for o in s.exec(select(OutlineItem).where(OutlineItem.roomId == room.id).order_by(OutlineItem.orderNo)).all():
+        ms = [s.get(Material, l.materialId) for l in s.exec(select(OutlineMaterial).where(OutlineMaterial.outlineItemId == o.id)).all()]
+        rows.append((o, [m for m in ms if m]))
+    items = [{"key": f"o{k + 1}", "title": o.title, "description": o.description or "",
+              "materials": [{"title": m.title, "summary": "\n".join(to_list(m.summary)) if not isinstance(m.summary, str) else m.summary}
+                            for m in ms]} for k, (o, ms) in enumerate(rows)]
+    try:
+        det = ai.outline_details(room.topic or room.title, km["keyMessage"], items) if items else {}
+    except Exception as e:
+        ai.LAST_ERROR = f"outline_details {type(e).__name__}: {str(e)[:200]}"
+        det = {}
+    outline = [{"no": o.orderNo, "title": o.title, "description": o.description or "",
+                "details": det.get(it["key"]) or ([o.description] if o.description else [])} for (o, _), it in zip(rows, items)]
+    used = {m.id: m for _, ms in rows for m in ms}
+    refs = [reference_line(m) for m in sorted(used.values(), key=ref_sort_key)]
+    return {"title": room.title, "course": room.courseName or "", "due": str(room.dueDate or "-"),
+            "keyMessage": km["keyMessage"] or "(아직 없음)", "outline": outline, "references": refs}
+
+
+def export_md(d):
+    lines = [f"# {d['title']}", f"{d['course']} · 마감 {d['due']}", "", "## 핵심 메시지", d["keyMessage"], "", "## 발표 목차"]
+    for it in d["outline"]:
+        lines.append(f"{it['no']}. **{it['title']}**")
+        lines += [f"   - {x}" for x in it["details"]]
+    lines += ["", "## 참고문헌"] + d["references"]
+    return "\n".join(lines) + "\n"
+
+
+def export_docx(d):
+    import io
+    from docx import Document
+    from docx.oxml.ns import qn
+    from docx.shared import Pt, Cm, RGBColor
+    doc = Document()
+    st = doc.styles["Normal"]
+    st.font.name = "Malgun Gothic"; st.font.size = Pt(11)
+    st.element.rPr.rFonts.set(qn("w:eastAsia"), "맑은 고딕")
+    for sec in doc.sections:
+        sec.left_margin = sec.right_margin = Cm(2.5)
+    def head(text, size):
+        p = doc.add_paragraph(); r = p.add_run(text); r.bold = True; r.font.size = Pt(size)
+        r.font.color.rgb = RGBColor(0x1F, 0x1A, 0x17); p.paragraph_format.space_before = Pt(14); p.paragraph_format.space_after = Pt(6)
+    head(d["title"], 18)
+    doc.add_paragraph(f"{d['course']} · 마감 {d['due']}").runs[0].font.color.rgb = RGBColor(0x7A, 0x72, 0x6C)
+    head("핵심 메시지", 13)
+    doc.add_paragraph(d["keyMessage"])
+    head("발표 목차", 13)
+    for it in d["outline"]:
+        p = doc.add_paragraph(); r = p.add_run(f"{it['no']}. {it['title']}"); r.bold = True
+        p.paragraph_format.space_before = Pt(8); p.paragraph_format.space_after = Pt(2)
+        for x in it["details"]:
+            q = doc.add_paragraph(x, style="List Bullet"); q.paragraph_format.left_indent = Cm(1.2)
+    head("참고문헌", 13)
+    for ref in d["references"]:
+        p = doc.add_paragraph(ref)
+        p.paragraph_format.left_indent = Cm(1.27); p.paragraph_format.first_line_indent = Cm(-1.27)   # 내어쓰기
+        p.paragraph_format.space_after = Pt(4)
+    buf = io.BytesIO(); doc.save(buf)
+    return buf.getvalue()
+
+
+def export_pdf(d):
+    import io
+    from xml.sax.saxutils import escape as xe
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import cm
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
+    from reportlab.pdfbase.ttfonts import TTFont
+    fdir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+    try:                                         # 프리텐다드를 PDF 안에 넣음 (어느 컴퓨터에서 열어도 한글이 보이게)
+        pdfmetrics.registerFont(TTFont("Pre", os.path.join(fdir, "Pretendard-Regular.ttf")))
+        pdfmetrics.registerFont(TTFont("PreB", os.path.join(fdir, "Pretendard-Bold.ttf")))
+        F, FB = "Pre", "PreB"
+    except Exception:
+        pdfmetrics.registerFont(UnicodeCIDFont("HYGothic-Medium"))
+        F = FB = "HYGothic-Medium"
+    base = ParagraphStyle("b", fontName=F, fontSize=10.5, leading=17, wordWrap="CJK")
+    sub = ParagraphStyle("s", parent=base, textColor="#7A726C")
+    h1 = ParagraphStyle("h1", parent=base, fontName=FB, fontSize=19, leading=26, spaceAfter=4)
+    h2 = ParagraphStyle("h2", parent=base, fontName=FB, fontSize=13.5, leading=20, spaceBefore=16, spaceAfter=6, textColor="#D9573B")
+    item = ParagraphStyle("i", parent=base, fontName=FB, fontSize=11.5, spaceBefore=8, spaceAfter=2)
+    bul = ParagraphStyle("u", parent=base, leftIndent=18, bulletIndent=6)
+    ref = ParagraphStyle("r", parent=base, leftIndent=24, firstLineIndent=-24, spaceAfter=4)   # 내어쓰기
+    story = [Paragraph(xe(d["title"]), h1), Paragraph(xe(f"{d['course']} · 마감 {d['due']}"), sub),
+             Paragraph("핵심 메시지", h2), Paragraph(xe(d["keyMessage"]), base), Paragraph("발표 목차", h2)]
+    for it in d["outline"]:
+        story.append(Paragraph(xe(f"{it['no']}. {it['title']}"), item))
+        story += [Paragraph(xe(x), bul, bulletText="•") for x in it["details"]]
+    story.append(Paragraph("참고문헌", h2))
+    story += [Paragraph(xe(r), ref) for r in d["references"]]
+    buf = io.BytesIO()
+    SimpleDocTemplate(buf, pagesize=A4, leftMargin=2.3 * cm, rightMargin=2.3 * cm, topMargin=2.2 * cm, bottomMargin=2.2 * cm,
+                      title=d["title"]).build(story)
+    return buf.getvalue()
+
+
+@app.get("/rooms/{roomId}/export", summary="⑤ 발표 개요 내보내기 (md · docx · pdf)")
+def export(roomId: str, fmt: str = "md", s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    import base64
+    room, _ = room_member(s, roomId, x_member_id)
+    d = export_data(s, room)
+    name = re.sub(r'[\\/:*?"<>|]', "", room.title or "발표")[:60] + "_발표개요"
+    if fmt == "docx":
+        return {"filename": name + ".docx", "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "base64": base64.b64encode(export_docx(d)).decode()}
+    if fmt == "pdf":
+        return {"filename": name + ".pdf", "mime": "application/pdf", "base64": base64.b64encode(export_pdf(d)).decode()}
+    md = export_md(d)
+    return {"filename": name + ".md", "mime": "text/markdown", "markdown": md, "base64": base64.b64encode(md.encode()).decode()}
 
 
 # ════════════════════════════════════════════════════════
