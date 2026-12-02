@@ -125,10 +125,10 @@ textarea.input { min-height: 96px; line-height: 1.6; }
 /* ── 진행 단계 ── */
 .stepper { display: flex; align-items: flex-start; margin-top: 18px; }
 .step { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 10px; position: relative; cursor: pointer; }
-.step::after { content: ""; position: absolute; top: 37px; left: calc(50% + 14px); right: calc(-50% + 14px); height: 3px; background: #ECEAE8; border-radius: 2px; }
+.step::after { content: ""; position: absolute; top: 41.5px; left: calc(50% + 14px); right: calc(-50% + 14px); height: 3px; background: #ECEAE8; border-radius: 2px; }
 .step:last-child::after { display: none; }
 .step.done::after { background: var(--primary); }
-.step .lbl { font-size: 13px; color: var(--text-2); }
+.step .lbl { font-size: 13px; line-height: 20px; height: 20px; color: var(--text-2); }
 .step .dot { width: 26px; height: 26px; border-radius: 50%; background: #F1EFEE; color: var(--text-2); font-size: 11px; font-weight: 700;
   display: flex; align-items: center; justify-content: center; position: relative; z-index: 1; }
 .step.done .dot { background: var(--primary); color: #fff; }
@@ -311,11 +311,11 @@ body.side-closed .me { justify-content: center; }
 /* 자료함 카드 프로필 · 상세 이미지 · 업로드 목록 */
 .avatar.sm { width: 22px; height: 22px; font-size: 10.5px; }
 .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
-.gallery a { display: block; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--field); aspect-ratio: 4 / 3; }
+.gallery .gal-btn { display: block; width: 100%; padding: 0; cursor: zoom-in; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); background: var(--field); aspect-ratio: 4 / 3; }
 .gallery img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .2s; }
-.gallery a:hover img { transform: scale(1.04); }
-.gallery a:only-child { aspect-ratio: auto; grid-column: 1 / -1; }
-.gallery a:only-child img { height: auto; max-height: 420px; object-fit: contain; }
+.gallery .gal-btn:hover img { transform: scale(1.04); }
+.gallery .gal-btn:only-child { aspect-ratio: auto; grid-column: 1 / -1; }
+.gallery .gal-btn:only-child img { height: auto; max-height: 420px; object-fit: contain; }
 .file-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 200px; overflow-y: auto; text-align: left; }
 .file-chip { display: flex; align-items: center; gap: 10px; background: var(--field); border-radius: 10px; padding: 6px 10px; font-size: 12.5px; }
 .file-chip img { width: 36px; height: 36px; object-fit: cover; border-radius: 6px; }
@@ -398,3 +398,26 @@ button.me:hover { background: var(--field); }
 .sg-fill { border-left: 4px solid var(--primary); padding: 4px 0 4px 14px; font-size: 13.5px; color: var(--text-2); line-height: 1.6; }
 .sg-body { background: var(--field); border-radius: 12px; padding: 18px 20px; font-size: 13px; line-height: 1.75; color: var(--text-2); max-height: 420px; overflow: auto; }
 .sg-bar { position: sticky; bottom: 0; display: flex; gap: 10px; padding: 18px 28px; background: #fff; border-top: 1px solid var(--border); margin-top: auto; }
+
+/* 사진 크게 보기 (옆으로 넘기기) */
+.lb { position: fixed; inset: 0; z-index: 200; background: rgba(20, 16, 14, .88); display: flex; align-items: center; justify-content: center; }
+.lb img { max-width: calc(100vw - 180px); max-height: calc(100vh - 100px); object-fit: contain; border-radius: 8px; box-shadow: 0 10px 40px rgba(0, 0, 0, .4); user-select: none; }
+.lb-arrow { position: absolute; top: 50%; transform: translateY(-50%); width: 52px; height: 52px; border-radius: 50%;
+  background: rgba(255, 255, 255, .14); color: #fff; display: flex; align-items: center; justify-content: center; }
+.lb-arrow:hover { background: rgba(255, 255, 255, .26); }
+.lb-arrow.prev { left: 28px; } .lb-arrow.next { right: 28px; }
+.lb-x { position: absolute; top: 22px; right: 26px; width: 44px; height: 44px; border-radius: 50%; background: rgba(255, 255, 255, .14); color: #fff; font-size: 18px;
+  display: flex; align-items: center; justify-content: center; }
+.lb-n { position: absolute; top: 32px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 14px; font-weight: 600; opacity: .85; }
+
+/* 12/2 다듬기 */
+.btn.soft:hover { background: #FFE4DA; }
+.btn.white { background: #fff; color: var(--primary-dark); box-shadow: none; border: 1px solid #F6DDD4; }
+.btn.white:hover { background: #FFFAF8; }
+.plan-pill { margin-left: auto; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 10.5px; font-weight: 800; letter-spacing: .02em;
+  display: inline-flex; align-items: center; justify-content: center; line-height: 1; background: var(--field); color: var(--text-2); border: 1px solid var(--border); }
+.plan-pill.pro { background: var(--primary); color: #fff; border-color: var(--primary); }
+.search-in { position: relative; display: block; width: 490px; }
+.search-in .input { padding-left: 44px; }
+.search-in .s-ico { position: absolute; left: 15px; top: 50%; transform: translateY(-50%); width: 19px; height: 19px; color: var(--text-3); pointer-events: none; display: flex; }
+.search-in .s-ico svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }

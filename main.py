@@ -68,7 +68,7 @@ def health_ai():
 
 
 @app.get("/health/search", include_in_schema=False)
-def health_search(q: str = "팝업스토어 소비자"):
+def health_search(q: str = "팝업스토어 소비자", site: str = ""):
     """서버에서 어떤 검색 사이트에 닿는지 확인 (키·개인정보 없음)"""
     import re
     import requests as rq
@@ -101,6 +101,17 @@ def health_search(q: str = "팝업스토어 소비자"):
         except Exception as e:
             return k, {"err": f"{type(e).__name__}"}
     from concurrent.futures import ThreadPoolExecutor
+    if site:                                     # 한 사이트의 링크(주소·글자) 모양 보기
+        r = rq.get(targets[site], headers=ai.HEADERS, timeout=15)
+        anchors = re.findall(r"<a\b([^>]*)>(.*?)</a>", r.text, re.S)
+        out = []
+        for attrs, inner in anchors:
+            t = re.sub(r"<[^>]+>", "", inner).strip()
+            if len(t) >= 8 and re.search(r"[가-힣]", t):
+                h = re.search(r'href="([^"]*)"', attrs)
+                c = re.search(r'class="([^"]*)"', attrs)
+                out.append([t[:60], (h.group(1) if h else "")[:120], (c.group(1) if c else "")[:40]])
+        return {"status": r.status_code, "anchors": out[:60]}
     with ThreadPoolExecutor(8) as ex:
         return dict(ex.map(one, targets.items()))
 
@@ -199,7 +210,10 @@ def subtopics_of(s, room_id):
 
 
 def flags_of(m):
-    return [f for f in (m.cautionFlags or "").split(",") if f]
+    fs = [f for f in (m.cautionFlags or "").split(",") if f]
+    if "정보부족" in fs and (m.publishedAt or m.publisher):     # 나중에 날짜·출처를 채웠으면 경고도 지움
+        fs.remove("정보부족")
+    return fs
 
 
 def d_day(room):
@@ -532,7 +546,7 @@ def my_rooms(body: MyRoomsIn, s: Session = Depends(get_session), x_user_token: s
         out.append({"roomId": room.id, "memberId": m.id, "title": room.title, "courseName": room.courseName,
                     "dueDate": room.dueDate, "dDay": d_day(room), "stage": st, "stageLabel": STEPS[st - 1],
                     "memberCount": len(s.exec(select(Member).where(Member.roomId == room.id)).all()),
-                    "isDemo": room.isDemo, "isOwner": m.role == "방 만든 사람" and not room.isDemo})
+                    "isDemo": room.isDemo, "isOwner": m.role == "방 만든 사람" and not room.isDemo, "plan": room.plan or "free"})
     out.sort(key=lambda r: (r["dDay"] is None, r["dDay"] if r["dDay"] is not None else 0))
     return {"rooms": out}
 
@@ -960,14 +974,14 @@ def rule_issues(st, mats):
     old = [m for m in done if "오래됨" in flags_of(m)]
     if old:
         out.append(("확인 필요", "자료 주의", " · ".join(f"'{m.title[:20]}' {CAUTION['오래됨']}" for m in old[:3])))
-    src = [(m, f) for m in done for f in flags_of(m) if f in ("원출처확인", "정보부족")]
+    src = [(m, f) for m in done for f in flags_of(m) if f == "원출처확인"]   # 날짜·작성자 없는 자료(PDF 등)는 점검에서 문제 삼지 않음
     if src:
         out.append(("확인 필요", "출처 확인", " · ".join(f"'{m.title[:20]}' {CAUTION[f]}" for m, f in src[:3])))
     return out
 
 
 def flagged_ids(mats, itype):
-    want = {"자료 주의": {"오래됨"}, "출처 확인": {"원출처확인", "정보부족"}}.get(itype)
+    want = {"자료 주의": {"오래됨"}, "출처 확인": {"원출처확인"}}.get(itype)
     return [m.id for m in mats if want and want & set(flags_of(m))]
 
 

@@ -115,7 +115,7 @@ function askName() {
         const r = await api("POST", "/auth", { name, password, memberIds: Object.values(store.members).filter(Boolean) });
         store.token = r.token; store.name = r.name;
         r.memberships.forEach((m) => store.setMember(m.roomId, m.memberId));
-        $$("[data-me]").forEach((el) => (el.innerHTML = `<span class="avatar">${initial(r.name)}</span><span class="lbl">${esc(r.name)}</span>`));
+        $$("[data-me]").forEach((el) => (el.innerHTML = `<span class="avatar">${initial(r.name)}</span><span class="lbl">${esc(r.name)}</span><span class="plan-pill lbl ${USER_PLAN}" data-plan>${USER_PLAN === "pro" ? "Pro" : "Free"}</span>`));
         closeLayerQuiet(); toast(r.isNew ? `환영해요, ${r.name} 님! 계정을 만들었어요` : `다시 오셨네요, ${r.name} 님`);
         resolve(r.name);
       } catch (e) { $("#lgErr").textContent = e.message; $("#nmOk").disabled = false; }
@@ -156,7 +156,7 @@ function connectWs(roomId) {
 const ICON = {
   home: '<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></svg>',
-  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>',
   bell: '<svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg>',
   gear: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
@@ -169,6 +169,11 @@ const ICON = {
   trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
   users: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.5A6.5 6.5 0 0 1 21.5 20"/></svg>',
 };
+let USER_PLAN = localStorage.getItem("took_plan") || "free";
+function setPlan(p) {
+  USER_PLAN = p; localStorage.setItem("took_plan", p);
+  $$("[data-plan]").forEach((el) => { el.textContent = p === "pro" ? "Pro" : "Free"; el.className = `plan-pill lbl ${p}`; });
+}
 const collapsed = () => localStorage.getItem("took_side") === "closed";
 function applySide() { document.body.classList.toggle("side-closed", collapsed()); }
 const PANEL_ICO = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 4v16"/></svg>';
@@ -188,7 +193,7 @@ function renderSidebar(active) {
       <nav class="nav"><a href="#/" class="${active === "home" ? "on" : ""}" title="홈"><span class="ico">${ICON.home}</span><span class="lbl">홈</span></a>
       <a href="#/new" class="${active === "new" ? "on" : ""}" title="새 프로젝트"><span class="ico">${ICON.plus}</span><span class="lbl">새 프로젝트</span></a></nav>
       <div class="side-bottom"><nav class="nav">${soon("search", "검색")}${soon("bell", "알림함")}${soon("gear", "설정")}${soon("help", "도움말")}</nav>
-        <button class="me" data-me title="로그아웃"><span class="avatar">${initial(store.name)}</span><span class="lbl">${esc(store.name || "내 프로필")}</span></button></div>`;
+        <button class="me" data-me title="로그아웃"><span class="avatar">${initial(store.name)}</span><span class="lbl">${esc(store.name || "내 프로필")}</span><span class="plan-pill lbl ${USER_PLAN}" data-plan>${USER_PLAN === "pro" ? "Pro" : "Free"}</span></button></div>`;
     $$("[data-soon]", sb).forEach((a) => (a.onclick = () => toast("다음 버전에서 제공할 기능이에요")));
     $$("[data-me]", sb).forEach((b) => (b.onclick = askLogout));
     bindSideToggle();
@@ -249,6 +254,7 @@ async function pageHome(main) {
   const ids = Object.values(store.members).filter(Boolean);
   const { rooms } = await api("POST", "/my-rooms", { memberIds: ids });
   rooms.forEach((r) => !store.members[r.roomId] && store.setMember(r.roomId, r.memberId));   // 다른 기기에서 들어간 방도
+  setPlan(rooms.some((r) => r.plan === "pro") ? "pro" : "free");
   main.innerHTML = `
     <div class="page-head" style="margin-top:40px">
       <div><h1 class="title">안녕하세요, <em>${esc(store.name)}</em> 님!</h1>
@@ -678,7 +684,7 @@ async function pageMaterials(main, { query }) {
   const hay = (m) => [m.title, m.publisher, m.sourceType, m.addedBy, kindOf(m), m.publishedAt].join(" ").toLowerCase();
   main.innerHTML = `
     <h1 class="title"><em>자료함</em></h1><p class="sub">등록한 자료를 소주제별로 확인하고 정리해요.</p>
-    <div class="row" style="margin:26px 0 22px"><input class="input soft" id="q" placeholder="⌕  자료 제목·출처·등록자 검색" value="${esc(boxSearch)}" style="width:490px" autocomplete="off">
+    <div class="row" style="margin:26px 0 22px"><label class="search-in"><span class="s-ico">${ICON.search}</span><input class="input soft" id="q" placeholder="자료 제목·출처·등록자 검색" value="${esc(boxSearch)}" autocomplete="off"></label>
       <span class="grow"></span><button class="btn" id="addM" style="width:216px">＋ &nbsp;자료 등록</button></div>
     <div class="board">${cols.map((c) => `<div class="col ${c.id ? "" : "loose"} ${!c.id && !c.items.length ? "empty-col" : ""}" data-sub="${c.id}">
       <div class="col-head"><b>${esc(c.title)}</b><span class="pill sm" data-cnt>${c.items.length}건</span></div>
@@ -746,6 +752,38 @@ function bindBoardDrag() {
     };
   });
 }
+// 사진 크게 보기: 옆으로 넘기기 (← → 키, 화살표 버튼, 밀기)
+function lightbox(urls, start = 0) {
+  let k = start;
+  const el = document.createElement("div");
+  el.className = "lb";
+  el.innerHTML = `<button class="lb-x" title="닫기 (Esc)"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button><span class="lb-n"></span>
+    <button class="lb-arrow prev" title="이전 (←)"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button><img alt=""><button class="lb-arrow next" title="다음 (→)"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button>`;
+  document.body.appendChild(el);
+  const img = $("img", el), n = $(".lb-n", el);
+  const show = () => {
+    img.src = urls[k]; n.textContent = `${k + 1} / ${urls.length}`;
+    $(".prev", el).style.visibility = k > 0 ? "visible" : "hidden";
+    $(".next", el).style.visibility = k < urls.length - 1 ? "visible" : "hidden";
+  };
+  const move = (d) => { const j = k + d; if (j >= 0 && j < urls.length) { k = j; show(); } };
+  const close = () => { el.remove(); document.removeEventListener("keydown", key, true); };
+  const key = (e) => {
+    if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); close(); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); move(-1); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); move(1); }
+  };
+  document.addEventListener("keydown", key, true);
+  $(".prev", el).onclick = (e) => { e.stopPropagation(); move(-1); };
+  $(".next", el).onclick = (e) => { e.stopPropagation(); move(1); };
+  $(".lb-x", el).onclick = close;
+  el.onclick = (e) => { if (e.target === el) close(); };
+  let x0 = null;
+  el.addEventListener("touchstart", (e) => (x0 = e.touches[0].clientX), { passive: true });
+  el.addEventListener("touchend", (e) => { if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0; if (Math.abs(dx) > 40) move(dx < 0 ? 1 : -1); x0 = null; });
+  show();
+}
+
 async function openMaterial(id, editing = false) {
   const m = await api("GET", `/materials/${id}`);
   const mine = m.notes.find((n) => n.isMine);
@@ -765,7 +803,7 @@ async function openMaterial(id, editing = false) {
         const pdf = (m.files || []).find((f) => f.mime === "application/pdf");
         const link = m.url || pdf?.url;
         const lost = ["capture", "pdf"].includes(m.inputType) && !(m.files || []).length;
-        return (imgs.length ? `<div class="gallery ${imgs.length === 1 ? "one" : ""}">${imgs.map((f) => `<a href="${f.url}" target="_blank" rel="noopener" title="크게 보기"><img src="${f.url}" alt="${esc(f.name)}"></a>`).join("")}</div>
+        return (imgs.length ? `<div class="gallery ${imgs.length === 1 ? "one" : ""}">${imgs.map((f, k) => `<button class="gal-btn" data-lb="${k}" title="크게 보기"><img src="${f.url}" alt="${esc(f.name)}"></button>`).join("")}</div>
             <p class="tiny" style="margin:8px 0 14px">이미지 ${imgs.length}장 · 누르면 크게 볼 수 있어요</p>` : "")
           + (pdf ? `<iframe class="pdf-view" src="${pdf.url}#view=FitH" title="${esc(pdf.name)}"></iframe>` : "")
           + (lost ? `<div class="lost-file">원본 파일이 저장되기 전에 올린 자료라 미리보기가 없어요. <button class="link" id="reup">파일 다시 올리기 →</button></div>` : "")
@@ -786,6 +824,8 @@ async function openMaterial(id, editing = false) {
         <p class="small note-text" data-text="${n.id}" style="margin:12px 0 0 38px">${esc(n.note)}</p></div>`).join("")}
       <div class="del-zone" id="delZone"><button class="link danger" id="delM"><span class="ico-s">${ICON.trash}</span>이 자료 삭제하기</button></div>
     </div>`, { panel: true, onClose: () => route(true) });
+  const galImgs = (m.files || []).filter((f) => f.mime.startsWith("image/")).map((f) => f.url);
+  $$("[data-lb]", $("#layer")).forEach((b) => (b.onclick = () => lightbox(galImgs, +b.dataset.lb)));
   // 제목 고치기
   const ttlOpen = (on) => { $("#ttlView").classList.toggle("hidden", on); $("#ttlForm").classList.toggle("hidden", !on); if (on) { $("#ttlIn").focus(); $("#ttlIn").select(); } };
   $("#ttlBtn").onclick = () => ttlOpen(true);
@@ -845,7 +885,7 @@ async function runCheck() {
 async function pageCheck(main) {
   const c = await api("GET", `/rooms/${ROOM}/check`);
   const head = `<div class="page-head"><div><h1 class="title"><em>자료 점검</em></h1><p class="sub">조사 자료에서 확인하거나 보완할 부분을 살펴보세요.</p></div>
-    <button class="btn ghost" id="run" style="width:216px;height:48px;color:var(--primary-dark)">↻ &nbsp;다시 점검하기</button></div>`;
+    <button class="btn soft" id="run" style="width:216px;height:48px">↻ &nbsp;다시 점검하기</button></div>`;
   if (!c.checkedAt) {
     main.innerHTML = head + `<div class="empty" style="padding:48px">아직 점검하지 않았어요. 자료가 모이면 점검을 시작해 보세요.<br><br>
       <button class="btn" id="run2">점검 시작하기</button></div>`;
@@ -885,7 +925,7 @@ async function pageIssue(main, { id }) {
       <p class="small" style="color:var(--text-2);line-height:1.7;max-width:420px">${esc(i.reason)}</p>
       ${i.materials.length ? `<div style="border-top:1px solid var(--border);margin-top:24px;padding-top:16px"><p class="tiny" style="color:var(--text);font-weight:600">확인할 자료</p>
         ${i.materials.map((m) => `<div class="row between" style="margin-top:12px"><b class="small">${esc(m.title)} &nbsp;· &nbsp;${esc(m.publisher || m.sourceType || "출처 미상")}</b>
-          ${m.url ? `<a class="link" href="${esc(m.url)}" target="_blank" rel="noopener">원문 확인 ↗</a>` : `<a class="link" href="#/r/${ROOM}/materials?m=${m.id}">원문 확인 ↗</a>`}</div>`).join("")}</div>` : ""}
+          <button class="link" data-mv="${m.id}">상세보기 →</button></div>`).join("")}</div>` : ""}
     </div>
     <p class="tiny" style="margin:14px 2px;color:var(--text-2)">자료를 검토하며 발견한 보완 포인트예요. 추가 조사 여부는 팀에서 결정해 주세요.</p>
     <h2 class="section-title" style="margin-top:34px">함께 확인해 볼 질문</h2>
@@ -898,6 +938,7 @@ async function pageIssue(main, { id }) {
     <div class="row" style="justify-content:flex-end;margin-top:34px"><button class="btn" id="addMat" style="width:222px">부족한 근거 자료 추가하기 →</button></div>
     <p class="tiny" style="margin-top:20px;color:var(--text-2)">AI의 점검은 참고용입니다. 자료를 추가한 뒤 다시 점검해 보세요.</p>`;
   $("#addMat").onclick = () => openAddMaterial();
+  $$("[data-mv]").forEach((b) => (b.onclick = () => openMaterial(b.dataset.mv)));
   renderSuggestions(i);
 }
 
@@ -910,7 +951,7 @@ function renderSuggestions(i) {
       <p class="tiny" style="margin-top:8px;color:var(--text-2)">검색·본문 읽기·요약에 AI를 많이 써서 Pro 플랜에서 쓸 수 있어요. 찾아온 자료는 미리 읽어 보고, 담을지는 팀이 정해요.</p></div>
       <button class="btn sm" id="proTry" style="height:40px;width:170px">Pro 체험하기</button></div>
       <p class="tiny" style="margin-top:8px">시연용이에요. 결제 없이 이 프로젝트를 Pro로 바꿔요.</p>`;
-    $("#proTry").onclick = async () => { await api("POST", `/rooms/${ROOM}/plan`, { plan: "pro" }); toast("이 프로젝트가 Pro가 됐어요"); i.plan = "pro"; renderSuggestions(i); };
+    $("#proTry").onclick = async () => { await api("POST", `/rooms/${ROOM}/plan`, { plan: "pro" }); toast("이 프로젝트가 Pro가 됐어요"); i.plan = "pro"; setPlan("pro"); renderSuggestions(i); };
     return;
   }
   const list = i.suggestions.filter((x) => x.state !== "skipped");
@@ -1015,8 +1056,8 @@ async function pageCompose(main, { soft }) {
   const items = outlineDraft.items;
   main.innerHTML = `
     <div class="page-head"><div><h1 class="title"><em>발표 구성</em></h1><p class="sub">수집한 조사 자료를 바탕으로 발표 흐름을 정리해 보세요.</p></div>
-      <button class="btn ghost" id="exp" style="width:190px;color:var(--primary-dark)">발표 개요 내보내기 ↗</button></div>
-    ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><div class="row" style="gap:8px"><button class="btn ghost sm" id="reDraft" style="height:30px;color:var(--primary-dark)">✦ AI 추천 다시 받기</button><button class="btn ghost sm" id="editKm" style="height:30px;color:var(--primary-dark)">메시지 수정</button></div></div>
+      <button class="btn soft" id="exp" style="width:190px">발표 개요 내보내기 ↗</button></div>
+    ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><div class="row" style="gap:8px"><button class="btn white sm" id="reDraft" style="height:30px">✦ AI 추천 다시 받기</button><button class="btn white sm" id="editKm" style="height:30px">메시지 수정</button></div></div>
         <p class="km-text">${esc(km.keyMessage)}</p><p class="tiny">AI 초안과 팀원의 의견을 함께 검토하여 완성한 메시지예요.</p></div>`
     : `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">AI가 제안한 메시지 초안</b>
           <div class="row" style="gap:8px">${km.draft ? `<button class="btn ghost sm" id="useDraft" style="height:30px">입력칸에 넣기</button>` : ""}<button class="btn ghost sm" id="reDraft" style="height:30px;color:var(--primary-dark)">↻ 다른 초안 받기</button></div></div>
