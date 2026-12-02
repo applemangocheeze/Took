@@ -718,8 +718,9 @@ def _openalex(query, lang_ko=True):
         if not (w.get("title") and abstract and url):
             continue
         authors = [a.get("author", {}).get("display_name") for a in (w.get("authorships") or [])][:3]
+        authors = [a for a in authors if a and "@" not in a and not re.search(r"\.(com|net|org|kr)$", a)]
         out.append({"url": url, "title": re.sub(r"<[^>]+>", "", w["title"]).strip(), "kind": "학술",
-                    "publisher": ", ".join(a for a in authors if a) or src, "venue": src,
+                    "publisher": ", ".join(authors) or src, "venue": src,
                     "publishedAt": w.get("publication_date"), "text": abstract, "cited": w.get("cited_by_count") or 0})
     return out
 
