@@ -214,6 +214,9 @@ def flags_of(m):
     fs = [f for f in (m.cautionFlags or "").split(",") if f]
     if "정보부족" in fs and (m.publishedAt or m.publisher):     # 나중에 날짜·출처를 채웠으면 경고도 지움
         fs.remove("정보부족")
+    # 원출처 확인은 블로그·SNS·위키가 남의 글을 옮긴 경우만. 캡처·언론·학술·기관 자료는 해당 없음
+    if "원출처확인" in fs and (m.inputType == "capture" or m.sourceType not in ("블로그SNS", "위키")):
+        fs.remove("원출처확인")
     return fs
 
 
@@ -973,17 +976,35 @@ def rule_issues(st, mats):
     elif len({m.sourceType for m in done}) == 1:
         out.append(("보완 필요", "관점 누락", f"자료 {len(done)}건이 모두 '{done[0].sourceType}' 출처예요"))
     old = [m for m in done if "오래됨" in flags_of(m)]
+    now_y = date.today().year
+    if is_current_topic(st.title):                   # '현황·동향·시장·트렌드' 소주제는 2년 지난 자료도 오래된 것으로 봄
+        old += [m for m in done if m not in old and (m.publishedAt or "")[:4].isdigit() and now_y - int(m.publishedAt[:4]) >= CURRENT_YEARS]
     if old:
-        out.append(("확인 필요", "자료 주의", " · ".join(f"'{m.title[:20]}' {CAUTION['오래됨']}" for m in old[:3])))
+        tail = " (현황을 다루는 소주제라 최근 자료가 필요해요)" if is_current_topic(st.title) else ""
+        out.append(("확인 필요", "자료 주의", " · ".join(f"'{m.title[:20]}' {(m.publishedAt or '')[:4]}년 자료예요" if (m.publishedAt or "")[:4].isdigit()
+                                                      else f"'{m.title[:20]}' {CAUTION['오래됨']}" for m in old[:3]) + tail))
     src = [(m, f) for m in done for f in flags_of(m) if f == "원출처확인"]   # 날짜·작성자 없는 자료(PDF 등)는 점검에서 문제 삼지 않음
     if src:
         out.append(("확인 필요", "출처 확인", " · ".join(f"'{m.title[:20]}' {CAUTION[f]}" for m, f in src[:3])))
     return out
 
 
-def flagged_ids(mats, itype):
+CURRENT_YEARS = 2
+CURRENT_WORDS = ("현황", "동향", "시장", "트렌드", "최근", "실태", "현재")
+
+
+def is_current_topic(title):
+    return any(w in (title or "") for w in CURRENT_WORDS)
+
+
+def flagged_ids(mats, itype, st=None):
     want = {"자료 주의": {"오래됨"}, "출처 확인": {"원출처확인"}}.get(itype)
-    return [m.id for m in mats if want and want & set(flags_of(m))]
+    ids = [m.id for m in mats if want and want & set(flags_of(m))]
+    if itype == "자료 주의" and st is not None and is_current_topic(st.title):
+        y = date.today().year
+        ids += [m.id for m in mats if m.id not in ids and m.status == "완료" and (m.publishedAt or "")[:4].isdigit()
+                and y - int(m.publishedAt[:4]) >= CURRENT_YEARS]
+    return ids
 
 
 def overall_state(issues):
@@ -1105,7 +1126,7 @@ def issue_detail(issueId: str, s: Session = Depends(get_session), x_member_id: s
     room_member(s, c.roomId, x_member_id)
     names = {x.id: x.displayName for x in s.exec(select(Member).where(Member.roomId == c.roomId)).all()}
     mats = [m for m in s.exec(select(Material).where(Material.subtopicId == c.subtopicId)).all() if m.status == "완료"]
-    pick = set(flagged_ids(mats, c.issueType))
+    pick = set(flagged_ids(mats, c.issueType, s.get(Subtopic, c.subtopicId) if c.subtopicId else None))
     show = [m for m in mats if m.id in pick] if pick else mats
     out = issue_out(s, c, names)
     out["materialCount"] = len(mats)
@@ -1357,19 +1378,44 @@ def put_outline(roomId: str, body: OutlineIn, s: Session = Depends(get_session),
 
 
 def _ref_date(m):
+    """기사·영상·블로그는 연.월.일, 논문·보고서·책은 발행연도"""
     d = m.publishedAt or ""
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and m.sourceType in ("언론", "블로그SNS", "영상"):
-        return f"{d[:4]}, {int(d[5:7])}월 {int(d[8:10])}일"          # 기사·영상: 연, 월 일
-    return d[:4] if d[:4].isdigit() else "n.d."
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and m.sourceType in ("언론", "블로그SNS", "영상", "위키"):
+        return d.replace("-", ".")
+    return d[:4] if d[:4].isdigit() else ""
 
 
-def reference_line(m):
-    """참고문헌 한 줄 (APA 7판 방식): 저자·발행처. (연도[, 월 일]). 제목. URL"""
+def reference_line(m, same_author=False):
+    """참고문헌 한 줄 (수업 참고자료 작성법 방식)
+    논문: 저자, 「논문 제목」, 『학술지』, 발행연도.   보고서·책: 기관, 『제목』, 발행연도.
+    기사·영상·웹: 언론사(작성처), 「제목」, 날짜. URL"""
     title = (m.title or "제목 없음").strip().rstrip(".")
-    who = (m.publisher or "").strip().rstrip(".")
-    if who:
-        return f"{who}. ({_ref_date(m)}). {title}." + (f" {m.url}" if m.url else "")
-    return f"{title}. ({_ref_date(m)})." + (f" {m.url}" if m.url else "")      # 저자가 없으면 제목을 맨 앞에
+    who = (m.publisher or "").strip().rstrip(".,")
+    latin = not re.search(r"[가-힣]", title)
+    who_s = "______" if same_author and who else who
+    date_s = _ref_date(m)
+    if latin:                                        # 영문 자료: Author, "Title," Year.
+        line = ", ".join(p for p in [who_s, (f'"{title}," {date_s}' if date_s else f'"{title}"')] if p)
+    else:
+        if m.sourceType == "공공기관" or (m.inputType == "pdf" and m.sourceType != "학술"):
+            t = f"『{title}』"                         # 보고서·책: 겹낫표
+        else:
+            t = f"「{title}」"                         # 논문·기사·글: 홑낫표
+        line = ", ".join(p for p in [who_s, t, date_s] if p)
+    line = line.rstrip(",") + "."
+    if m.url and m.sourceType != "학술":
+        line += f" {m.url}"
+    return line
+
+
+def reference_lines(ms):
+    """가나다순으로 정렬하고, 같은 저자가 이어지면 두 번째부터 '______'로"""
+    out, prev = [], None
+    for m in sorted(ms, key=ref_sort_key):
+        who = (m.publisher or "").strip()
+        out.append(reference_line(m, same_author=bool(who) and who == prev))
+        prev = who
+    return out
 
 
 def ref_sort_key(m):
@@ -1395,7 +1441,7 @@ def outline_out(s, roomId):
         items.append({"id": o.id, "orderNo": o.orderNo, "title": o.title, "description": o.description,
                       "materials": [{"id": m.id, "title": m.title, "sourceType": m.sourceType} for m in ms]})
     refs = sorted(used.values(), key=ref_sort_key)
-    return {"items": items, "references": [reference_line(m) for m in refs]}
+    return {"items": items, "references": reference_lines(refs)}
 
 
 def export_data(s, room):
@@ -1416,7 +1462,7 @@ def export_data(s, room):
     outline = [{"no": o.orderNo, "title": o.title, "description": o.description or "",
                 "details": det.get(it["key"]) or ([o.description] if o.description else [])} for (o, _), it in zip(rows, items)]
     used = {m.id: m for _, ms in rows for m in ms}
-    refs = [reference_line(m) for m in sorted(used.values(), key=ref_sort_key)]
+    refs = reference_lines(used.values())
     return {"title": room.title, "course": room.courseName or "", "due": str(room.dueDate or "-"),
             "keyMessage": km["keyMessage"] or "(아직 없음)", "outline": outline, "references": refs}
 

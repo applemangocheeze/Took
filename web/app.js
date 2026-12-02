@@ -971,17 +971,17 @@ function renderSuggestions(i) {
   const list = i.suggestions.filter((x) => x.state !== "skipped");
   box.innerHTML = head + `<p class="section-sub">빈 곳을 채울 만한 자료를 찾아와요. 미리보기로 읽어 보고, 담을지는 팀이 정해요.</p>
     ${list.length ? list.map((x) => `<div class="card sg-card" data-sg="${x.id}">
-        <div class="row" style="gap:8px"><span class="tag ${x.kind === "논문" || x.kind === "기관" ? "src trust" : ""}">${esc(x.kind)}</span><span class="tiny">${esc([x.publisher, x.publishedAt ? fmtDot(x.publishedAt) : ""].filter(Boolean).join(" · "))}</span></div>
+        <div class="row" style="gap:8px"><span class="tag sg-tag">${esc(x.kind)}</span><span class="tiny">${esc([x.publisher, x.publishedAt ? fmtDot(x.publishedAt) : ""].filter(Boolean).join(" · "))}</span></div>
         <b class="sg-title">${esc(x.title)}</b>
         <div class="row between" style="margin-top:12px;gap:12px"><span class="tiny" style="color:var(--text-2)">✦ 추천 이유 · ${esc(x.why)}</span>
           <div class="row" style="gap:8px;flex-shrink:0"><button class="btn ghost sm" data-pv="${x.id}" style="height:32px">미리보기 →</button>
           ${x.state === "added" ? `<span class="pill sm ok" style="height:32px">✓ 자료함에 담음</span>` : `<button class="btn sm" data-add="${x.id}" style="height:32px">＋ 담기</button>`}</div></div></div>`).join("")
       : `<div class="card sg-lock"><div class="grow"><b class="small" style="font-size:14px">${i.suggestions.length ? "찾아온 자료를 모두 넘겼어요" : "아직 찾아온 자료가 없어요"}</b>
-          <p class="tiny" style="margin-top:8px;color:var(--text-2)">논문·공공기관 보고서를 먼저 찾고, 초록과 본문을 읽어 이 빈 곳을 채우는 자료만 골라와요. 1분쯤 걸려요.</p></div></div>`}
+          <p class="tiny" style="margin-top:8px;color:var(--text-2)">주요 언론 기사·논문·기관 자료를 넓게 찾고, 본문을 읽어 이 빈 곳을 채우는 설득력 있는 자료만 골라와요. 1분쯤 걸려요.</p></div></div>`}
     <button class="btn ${list.length ? "ghost" : ""} sm" id="sgFind" style="height:40px;margin-top:14px">${list.length ? "↻ 다른 자료 더 찾기" : "✦ AI로 근거 자료 찾기"}</button>
     <p class="tiny" style="margin-top:10px">AI가 찾은 자료는 참고용이에요. 원문을 확인한 뒤 담아 주세요.</p>`;
   $("#sgFind").onclick = async () => {
-    progressModal("근거 자료를 찾고 있어요", "논문·기관 보고서를 검색하고, 초록과 본문을 읽어 이 빈 곳을 실제로 채우는지 확인하고 있어요. 1분쯤 걸려요.", "AI 자료 찾는 중 · · ·");
+    progressModal("근거 자료를 찾고 있어요", "주요 언론 기사·논문·기관 자료를 찾고, 본문을 읽어 이 빈 곳을 실제로 채우는지 확인하고 있어요. 1분쯤 걸려요.", "AI 자료 찾는 중 · · ·");
     try {
       const n = await api("POST", `/check-issues/${i.id}/find-sources`);
       closeLayerQuiet();
@@ -1074,7 +1074,7 @@ async function pageCompose(main, { soft }) {
     ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><div class="row" style="gap:8px"><button class="btn white sm" id="reDraft" style="height:30px">✦ AI 추천 다시 받기</button><button class="btn white sm" id="editKm" style="height:30px">메시지 수정</button></div></div>
         <p class="km-text">${esc(km.keyMessage)}</p><p class="tiny">AI 초안과 팀원의 의견을 함께 검토하여 완성한 메시지예요.</p></div>`
     : `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">AI가 제안한 메시지 초안</b>
-          <div class="row" style="gap:8px">${km.draft ? `<button class="btn ghost sm" id="useDraft" style="height:30px">입력칸에 넣기</button>` : ""}<button class="btn ghost sm" id="reDraft" style="height:30px;color:var(--primary-dark)">↻ 다른 초안 받기</button></div></div>
+          <div class="row" style="gap:8px">${km.draft ? `<button class="btn white sm" id="useDraft" style="height:30px">입력칸에 넣기</button>` : ""}<button class="btn white sm" id="reDraft" style="height:30px">↻ 다른 초안 받기</button></div></div>
         <p class="km-text" id="draftTxt">${km.draft ? esc(km.draft) : done.length ? "AI가 자료와 팀원 의견을 읽고 초안을 만들고 있어요…" : "자료가 모이면 AI가 메시지 초안을 제안해요."}</p>
         <p class="tiny">팀원 의견과 연결 자료를 확인한 후 최종 메시지를 직접 확정해 주세요.</p>
         <a class="link small" id="seeNotes" style="display:inline-block;margin-top:14px">${notesLabel(km)}</a></div>
@@ -1201,7 +1201,7 @@ async function pageCompose(main, { soft }) {
         a.href = URL.createObjectURL(new Blob([arr], { type: ex.mime })); a.download = ex.filename; a.click();
         openLayer(`<div class="modal" style="width:min(344px,92vw);padding:40px 28px 26px"><h3>발표 개요 내보내기 완료</h3>
           <p class="muted small" style="margin:18px 0 22px">${esc(ex.filename)} 파일을 받았어요.</p>
-          <div class="kv export-list"><div>✓ 팀이 확정한 핵심 메시지</div><div>✓ 발표 목차와 목차별 세부 내용</div><div>✓ 참고문헌 (APA 방식 정렬)</div></div>
+          <div class="kv export-list"><div>✓ 팀이 확정한 핵심 메시지</div><div>✓ 발표 목차와 목차별 세부 내용</div><div>✓ 참고문헌</div></div>
           <button class="btn" data-x style="width:118px;margin-top:4px">확인</button></div>`);
       } catch (e) { closeLayerQuiet(); toast(e.message); }
     };

@@ -325,7 +325,7 @@ def classify(topic, subtopics, text="", title="", files=None, video_url=None):
 - sourceType: {SOURCE_TYPES} 중 하나 (출처를 보고 판단)
 - publisher: 발행한 언론사·기관·학술지·채널 이름. 모르면 ""
 - publishedAt: 작성·발행일을 알 수 있으면 YYYY-MM-DD, 모르면 null
-- cautionFlags: 해당하면 넣음 — "정보부족"(작성자·날짜 없음), "원출처확인"(위키·블로그·SNS가 다른 자료를 인용)
+- cautionFlags: 해당하면 넣음 — "정보부족"(작성자·날짜 없음), "원출처확인"(위키·블로그·SNS 글이 다른 기사·자료를 옮겨 온 경우만. 기사·논문 화면을 캡처한 것은 해당 없음)
 형식: {{"title": "...", "summary": ["...", "...", "..."], "subtopic": "...", "alsoFits": [], "related": true, "sourceType": "...", "publisher": "", "publishedAt": null, "cautionFlags": []}}
 자료 제목: {title}
 자료 본문:
@@ -803,9 +803,7 @@ def _wanted_kinds(issue_type, have_types):
     if issue_type == "관점 누락":
         k = [x for x in ("학술", "공공기관", "언론") if x not in (have_types or [])]
         return k or ["학술", "공공기관"]
-    if issue_type in ("근거 부족", "조사 누락"):
-        return ["학술", "공공기관", "언론"]
-    return ["학술", "공공기관"]
+    return ["언론", "학술", "공공기관"]           # 주요 언론의 심층 기사 + 논문 + 기관 자료를 고르게
 
 
 GAP_GUIDE = {
@@ -881,8 +879,10 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
 채워야 할 빈 곳: {issue_type} — {reason}. 질문: {question}
 필요한 자료 종류: {', '.join(kinds)} (앞에 있을수록 우선)
 아래 후보 중 이 빈 곳을 직접 채울 가능성이 높은 것을 관련 높은 순으로 최대 12개 골라라.
-- 한국 대학생 발표이므로 국내 논문·국내 기관 보고서를 우선하고, 해외 논문은 꼭 맞는 것만 2~3개 섞어라.
-- 필요한 자료 종류가 여러 개면 종류별로 고르게 섞어라.
+- 설득력 있는 자료를 고른다: 주요 언론(종합일간지·경제지·방송사·통신사)의 심층·분석 기사, 국내 논문, 기관 보고서·통계.
+- 국내 자료를 우선하고, 해외 논문은 꼭 맞는 것만 1~2개 섞어라.
+- 필요한 자료 종류가 여러 개면 종류별로 고르게 섞어라 (한 종류만 고르지 마라).
+- 단순 행사 홍보·보도자료 받아쓰기·연예 기사는 빼라.
 - 주제와 대상이 다른 것(다른 업종·무관한 연구), 목록·검색 페이지, 기관 홈 첫 화면은 빼라.
 형식: {{"pick": [3, 0, 7]}}
 {lst}"""], temperature=0)
