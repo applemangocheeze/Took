@@ -1071,6 +1071,8 @@ def run_check(roomId: str, body: CheckIn = CheckIn(), s: Session = Depends(get_s
             c.decision, c.decidedBy, c.decidedAt = None, None, None
         c.state, c.reason, c.active = state, reason, True
         s.add(c)
+    room.checkedAt = datetime.now(timezone.utc)
+    s.add(room)
     s.commit()
     hub.notify(roomId, "check")
     result = check_result(s, roomId)
@@ -1090,7 +1092,8 @@ def check_result(s, roomId):
                     "materialCount": sum(m.subtopicId == st.id for m in mats),
                     "comment": STATE_COMMENT[state],
                     "issues": [issue_out(s, c, names) for c in mine]})
-    last = max((c.createdAt for c in issues), default=None)
+    room = s.get(Room, roomId)
+    last = (room.checkedAt if room else None) or max((c.createdAt for c in issues), default=None)
     return {"checkedAt": last.isoformat() if last else None, "subtopics": out,
             "summary": {k: sum(x["state"] == k for x in out) for k in ("양호", "보완 필요", "확인 필요")},
             "undecided": sum(1 for c in issues if c.active and not c.decision)}

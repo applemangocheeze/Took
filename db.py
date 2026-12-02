@@ -70,6 +70,7 @@ class Room(SQLModel, table=True):                 # 팀플방
     keyMessage: str = ""                         # 핵심 메시지 (팀 작성)
     keyMessageReview: str = ""                   # AI 근거 검토 결과 (JSON)
     keyMessageDraft: str = ""                    # AI가 제안한 메시지 초안
+    checkedAt: Optional[datetime] = None          # 마지막으로 자료 점검을 돌린 때 (모두 양호여도 기록)
     draftNotes: str = ""                         # 초안 만들 때 의견마다 반영 여부·이유 (JSON) — 화면에 그대로 보여 줌
     draftNoteCount: int = 0                      # 초안 만들 때 참고한 팀원 의견 수
     aiEditCount: int = 0                         # 팀이 AI 제안을 고치거나 거절한 횟수

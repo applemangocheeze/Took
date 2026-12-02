@@ -439,3 +439,8 @@ button.me:hover { background: var(--field); }
 .tag { padding: 3.5px 9px 2.5px; }
 .avatar { padding-top: 0.5px; } .avatar.sm { padding-top: 1px; }
 .kw { padding-top: 0.5px; } .pill { padding-top: 1px; } .pill.sm { padding-top: 2px; } .pill.big { padding-top: 1.5px; }
+.empty-plain { padding: 56px 28px; color: var(--text-2); text-align: center; }
+.all-ok { display: flex; align-items: center; gap: 16px; padding: 22px 26px; border-radius: var(--radius); background: var(--ok-soft); border: 1px solid #CDE8D7; }
+.all-ok b { color: var(--ok); font-size: 15px; }
+.all-ok .pop-ico { flex-shrink: 0; }
+.all-ok .pop-ico { background: #fff; }

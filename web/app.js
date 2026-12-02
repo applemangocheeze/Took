@@ -900,11 +900,13 @@ async function pageCheck(main) {
   const c = await api("GET", `/rooms/${ROOM}/check`);
   const head = `<div class="page-head"><div><h1 class="title"><em>자료 점검</em></h1><p class="sub">조사 자료에서 확인하거나 보완할 부분을 살펴보세요.</p></div>
     <button class="btn soft" id="run" style="width:216px;height:48px">↻ &nbsp;다시 점검하기</button></div>`;
-  if (!c.checkedAt) {
-    main.innerHTML = head + `<div class="empty" style="padding:48px">아직 점검하지 않았어요. 자료가 모이면 점검을 시작해 보세요.<br><br>
-      <button class="btn" id="run2">점검 시작하기</button></div>`;
-    $("#run").onclick = runCheck; $("#run2").onclick = runCheck; return;
+  if (!c.checkedAt) {                             // 아직 점검 전: '다시 점검하기' 없이 시작 버튼만
+    main.innerHTML = head.replace(/<button class="btn soft" id="run"[\s\S]*?<\/button>/, "") +
+      `<div class="empty-plain">아직 점검하지 않았어요. 자료가 모이면 점검을 시작해 보세요.<br><br>
+      <button class="btn" id="run2" style="width:180px">점검 시작하기</button></div>`;
+    $("#run2").onclick = runCheck; return;
   }
+  const allOk = c.subtopics.length && c.subtopics.every((s) => s.state === "양호");
   const all = c.subtopics.flatMap((s) => s.issues.map((i) => ({ ...i, st: s.title })))
     .sort((a, b) => ISSUE_BAD.includes(b.issueType) - ISSUE_BAD.includes(a.issueType));
   main.innerHTML = head + `
@@ -920,7 +922,9 @@ async function pageCheck(main) {
     <p class="section-sub">Took이 짚어 준 부족한 부분을 확인하고, 팀원이 추가 조사 여부를 판단해요.</p>
     ${all.length ? all.map((i) => `<div class="issue-row" data-iss="${i.id}"><span class="pill ${issueCls(i.issueType)}">${esc(i.issueType)}</span>
       <div class="grow"><b class="small" style="font-size:13.5px">${esc(i.st)}</b><p class="tiny" style="color:var(--text-2);margin-top:2px">${esc(i.reason)}</p></div>
-      <span class="link">보완 내용 보기 →</span></div>`).join("") : `<div class="empty">지금은 확인이 필요한 항목이 없어요.</div>`}`;
+      <span class="link">보완 내용 보기 →</span></div>`).join("") : `<div class="all-ok"><span class="pop-ico ok">✓</span><div>
+        <b>${allOk ? "모든 소주제가 양호해요" : "지금은 확인이 필요한 항목이 없어요"}</b>
+        <p class="tiny" style="margin-top:6px;color:var(--text-2)">현재 자료에서 따로 보완할 부분을 찾지 못했어요. 자료를 더 모으면 다시 점검해 보세요.</p></div></div>`}`;
   $("#run").onclick = runCheck;
   $("#help").onclick = () => $("#pop").classList.toggle("hidden");
   $("#popX").onclick = () => $("#pop").classList.add("hidden");
