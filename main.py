@@ -68,6 +68,13 @@ def health_ai():
     return ai.health()
 
 
+@app.get("/health/find", include_in_schema=False)
+def health_find(topic: str, subtopic: str, issue: str = "관점 누락", reason: str = "", question: str = "", have: str = "언론"):
+    """(시험용) 근거 자료 찾기를 바로 돌려 보기"""
+    out = ai.find_sources(topic, subtopic, reason, question, [], [], issue_type=issue, have_types=[h for h in have.split(",") if h])
+    return {"trace": ai.FIND_TRACE, "items": [{k: v for k, v in x.items() if k != "body"} for x in out]}
+
+
 @app.get("/health/search", include_in_schema=False)
 def health_search(q: str = "팝업스토어 소비자", site: str = ""):
     """서버에서 어떤 검색 사이트에 닿는지 확인 (키·개인정보 없음)"""
