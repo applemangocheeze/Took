@@ -685,6 +685,14 @@ ACADEMIC_HOST = re.compile(r"(kci\.go\.kr|riss\.kr|dbpia\.co\.kr|scienceon\.kist
                            r"wiley\.com|mdpi\.com|jstor\.org|researchgate\.net|semanticscholar\.org)$")
 
 
+ORG_NAMES = {"si.re.kr": "서울연구원", "kca.go.kr": "한국소비자원", "kdi.re.kr": "한국개발연구원", "kiet.re.kr": "산업연구원",
+             "kisdi.re.kr": "정보통신정책연구원", "kocca.kr": "한국콘텐츠진흥원", "korcham.net": "대한상공회의소", "kosis.kr": "통계청 KOSIS",
+             "visitkorea.or.kr": "한국관광공사", "seoul.go.kr": "서울특별시", "nanet.go.kr": "국회도서관", "nl.go.kr": "국립중앙도서관",
+             "kiid.or.kr": "한국실내디자인학회", "kipa.re.kr": "한국행정연구원", "krivet.re.kr": "한국직업능력연구원", "kistep.re.kr": "한국과학기술기획평가원",
+             "nia.or.kr": "한국지능정보사회진흥원", "kisa.or.kr": "한국인터넷진흥원", "msit.go.kr": "과학기술정보통신부", "motie.go.kr": "산업통상자원부",
+             "kli.re.kr": "한국노동연구원", "kif.re.kr": "한국금융연구원", "krihs.re.kr": "국토연구원", "kdevelop.ac.kr": "", "riss.kr": "RISS"}
+
+
 def _host(u):
     return re.sub(r"^https?://([^/:?#]+).*", r"\1", u).lower()
 
@@ -723,21 +731,24 @@ def _naver_web(query):
         html = requests.get(f"https://search.naver.com/search.naver?where=web&query={quote(query)}", headers=HEADERS, timeout=TIMEOUT).text
     except Exception:
         return []
-    out, seen = [], set()
+    texts = {}                                    # 같은 주소의 링크 글자를 모아 가장 긴 것(=문서 제목)을 씀
     for attrs, inner in re.findall(r"<a\b([^>]*)>(.*?)</a>", html, re.S):
         h = re.search(r'href="(https?://[^"]+)"', attrs)
         if not h:
             continue
         u = h.group(1).replace("&amp;", "&")
+        t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>|&[a-z#0-9]+;", " ", inner)).replace("새 창 열림", "").strip()
+        texts.setdefault(u, []).append(t)
+    out = []
+    for u, ts in texts.items():
         host = _host(u)
-        title = re.sub(r"<[^>]+>|&[a-z#0-9]+;", " ", inner).strip()
-        title = re.sub(r"\s+", " ", title)
-        if len(title) < 8 or not re.search(r"[가-힣A-Za-z]", title) or u in seen or "naver" in host:
+        if "naver" in host:
             continue
-        kind = "학술" if ACADEMIC_HOST.search(host) else "공공기관" if PUBLIC_HOST.search(host) or u.lower().endswith(".pdf") else ""
-        if kind:
-            seen.add(u)
-            out.append({"url": u, "title": title[:120], "kind": kind, "publisher": "", "publishedAt": None, "text": ""})
+        kind = "학술" if ACADEMIC_HOST.search(host) else "공공기관" if PUBLIC_HOST.search(host) or u.lower().split("?")[0].endswith(".pdf") else ""
+        title = max(ts, key=len)
+        if not kind or len(title) < 10 or "›" in title or re.fullmatch(r"[\d.\s]+", title):
+            continue
+        out.append({"url": u, "title": title[:120], "kind": kind, "publisher": "", "publishedAt": None, "text": ""})
     return out[:10]
 
 
@@ -895,8 +906,10 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
         if not u:
             return c
         i = extract_url(u)
+        h = _host(u)
+        org = next((v for k, v in ORG_NAMES.items() if h.endswith(k)), "")
         return {**c, "url": u, "text": i.get("text") or "", "title": c["title"] if c["kind"] != "언론" else (i.get("title") or c["title"]),
-                "publisher": c["publisher"] or i.get("publisher") or "", "publishedAt": c["publishedAt"] or i.get("publishedAt")}
+                "publisher": c["publisher"] or org or i.get("publisher") or h.replace("www.", ""), "publishedAt": c["publishedAt"] or i.get("publishedAt")}
     with ThreadPoolExecutor(6) as ex:
         got = list(ex.map(read, chosen))
     ok = [c for c in got if len(c.get("text") or "") >= (150 if c["kind"] == "학술" else MIN_TEXT)]
