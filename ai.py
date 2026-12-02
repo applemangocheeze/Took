@@ -866,8 +866,10 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     pick, _ = ask_json([f"""발표 주제 "{topic}", 소주제 "{subtopic}".
 채워야 할 빈 곳: {issue_type} — {reason}. 질문: {question}
 필요한 자료 종류: {', '.join(kinds)} (앞에 있을수록 우선)
-아래 후보 중 이 빈 곳을 직접 채울 가능성이 높은 것을 관련 높은 순으로 최대 10개 골라라.
-주제와 대상이 다른 것(다른 업종·다른 나라의 무관한 연구 등)은 빼라.
+아래 후보 중 이 빈 곳을 직접 채울 가능성이 높은 것을 관련 높은 순으로 최대 12개 골라라.
+- 한국 대학생 발표이므로 국내 논문·국내 기관 보고서를 우선하고, 해외 논문은 꼭 맞는 것만 2~3개 섞어라.
+- 필요한 자료 종류가 여러 개면 종류별로 고르게 섞어라.
+- 주제와 대상이 다른 것(다른 업종·무관한 연구), 목록·검색 페이지, 기관 홈 첫 화면은 빼라.
 형식: {{"pick": [3, 0, 7]}}
 {lst}"""], temperature=0)
     idx = []
@@ -878,8 +880,8 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
             continue
         if 0 <= i < len(cands) and i not in idx:
             idx.append(i)
-    chosen = [cands[i] for i in idx][:10]
-    FIND_TRACE.update(picked=len(chosen))
+    chosen = [cands[i] for i in idx][:12]
+    FIND_TRACE.update(picked=len(chosen), pickedKinds=[c["kind"] + ("·ko" if re.search(r"[가-힣]", c["title"]) else "·en") for c in chosen])
 
     # 4) 본문·초록 읽기
     def read(c):
@@ -896,7 +898,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     with ThreadPoolExecutor(6) as ex:
         got = list(ex.map(read, chosen))
     ok = [c for c in got if len(c.get("text") or "") >= (150 if c["kind"] == "학술" else MIN_TEXT)]
-    FIND_TRACE.update(readable=len(ok))
+    FIND_TRACE.update(readable=len(ok), readKinds=[c["kind"] for c in ok])
     if not ok:
         return []
 
@@ -929,13 +931,19 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
         st = x.get("sourceType") or c["kind"]
         if sc < 4 or (issue_type == "관점 누락" and st in (have_types or [])):
             continue
-        rank = kinds.index(st) if st in kinds else len(kinds)
+        rank = (kinds.index(st) if st in kinds else len(kinds)) + (0 if re.search(r"[가-힣]", c["title"]) else 0.5)   # 같은 점수면 국내 자료 먼저
         scored.append((-sc, rank, -c.get("cited", 0), {
             "url": c["url"], "title": x.get("title") or c["title"], "publisher": c["publisher"] or c.get("venue") or "",
             "publishedAt": c.get("publishedAt"), "sourceType": st, "summary": [str(y) for y in (x.get("summary") or [])][:3],
             "why": x.get("why") or "", "body": c["text"][:2500]}))
     scored.sort(key=lambda t: t[:3])
-    out = [t[3] for t in scored][:want]
+    out, kinds_used = [], {}
+    for t in scored:                                  # 종류가 한쪽으로 쏠리지 않게 (같은 종류는 2건까지 먼저)
+        k = t[3]["sourceType"]
+        if kinds_used.get(k, 0) < 2:
+            out.append(t[3]); kinds_used[k] = kinds_used.get(k, 0) + 1
+    out += [t[3] for t in scored if t[3] not in out]
+    out = out[:want]
     FIND_TRACE.update(kept=len(out))
     return out
 
