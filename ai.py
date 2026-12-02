@@ -873,28 +873,24 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     if not cands:
         return []
 
-    # 3) 제목으로 1차 고르기 (관련 높은 순, 종류가 고르게)
-    lst = "\n".join(f"{k}. [{c['kind']}] {c['title']}" for k, c in enumerate(cands[:80]))
+    # 3) 제목으로 1차 고르기 — 종류별로 따로 골라 한쪽으로 쏠리지 않게
+    groups = {k: [c for c in cands if c["kind"] == k][:40] for k in kinds}
+    lst = "\n\n".join(f"[{k}]\n" + "\n".join(f"{k[0]}{n}. {c['title']}" for n, c in enumerate(g)) for k, g in groups.items() if g)
     pick, _ = ask_json([f"""발표 주제 "{topic}", 소주제 "{subtopic}".
 채워야 할 빈 곳: {issue_type} — {reason}. 질문: {question}
-필요한 자료 종류: {', '.join(kinds)} (앞에 있을수록 우선)
-아래 후보 중 이 빈 곳을 직접 채울 가능성이 높은 것을 관련 높은 순으로 최대 12개 골라라.
-- 설득력 있는 자료를 고른다: 주요 언론(종합일간지·경제지·방송사·통신사)의 심층·분석 기사, 국내 논문, 기관 보고서·통계.
-- 국내 자료를 우선하고, 해외 논문은 꼭 맞는 것만 1~2개 섞어라.
-- 필요한 자료 종류가 여러 개면 종류별로 고르게 섞어라 (한 종류만 고르지 마라).
-- 단순 행사 홍보·보도자료 받아쓰기·연예 기사는 빼라.
-- 주제와 대상이 다른 것(다른 업종·무관한 연구), 목록·검색 페이지, 기관 홈 첫 화면은 빼라.
-형식: {{"pick": [3, 0, 7]}}
+아래 후보를 종류별로 보고, 종류마다 이 빈 곳을 직접 채울 가능성이 높은 것을 관련 높은 순으로 최대 4개씩 골라라.
+- 설득력 있는 자료: 주요 언론(종합일간지·경제지·방송사·통신사)의 심층·분석 기사, 국내 논문, 기관 보고서·통계.
+- 국내 자료를 우선하고, 해외 논문은 꼭 맞는 것만.
+- 주제·대상이 다른 것, 단순 행사 홍보·연예 기사, 목록·검색 페이지, 기관 홈 첫 화면은 빼라.
+형식: {{"pick": ["{kinds[0][0]}3", "{kinds[0][0]}0", ...]}}  (앞 글자 + 번호 그대로)
 {lst}"""], temperature=0)
-    idx = []
-    for i in (pick.get("pick") or []):
-        try:
-            i = int(str(i).strip().rstrip("."))
-        except ValueError:
-            continue
-        if 0 <= i < len(cands) and i not in idx:
-            idx.append(i)
-    chosen = [cands[i] for i in idx][:12]
+    chosen = []
+    for tok in (pick.get("pick") or []):
+        tok = str(tok).strip()
+        for k, g in groups.items():
+            if tok.startswith(k[0]) and tok[1:].isdigit() and int(tok[1:]) < len(g) and g[int(tok[1:])] not in chosen:
+                if sum(1 for c in chosen if c["kind"] == k) < 4:
+                    chosen.append(g[int(tok[1:])])
     FIND_TRACE.update(picked=len(chosen), pickedKinds=[c["kind"] + ("·ko" if re.search(r"[가-힣]", c["title"]) else "·en") for c in chosen])
 
     # 4) 본문·초록 읽기
@@ -911,7 +907,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
         org = next((v for k, v in ORG_NAMES.items() if h.endswith(k)), "")
         return {**c, "url": u, "text": i.get("text") or "", "title": c["title"] if c["kind"] != "언론" else (i.get("title") or c["title"]),
                 "publisher": c["publisher"] or org or i.get("publisher") or h.replace("www.", ""), "publishedAt": c["publishedAt"] or i.get("publishedAt")}
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(8) as ex:
         got = list(ex.map(read, chosen))
     ok = [c for c in got if len(c.get("text") or "") >= (150 if c["kind"] == "학술" else MIN_TEXT)]
     FIND_TRACE.update(readable=len(ok), readKinds=[c["kind"] for c in ok])
@@ -956,7 +952,7 @@ def find_sources(topic, subtopic, reason, question, leads, exclude_urls=(), want
     out, kinds_used = [], {}
     for t in scored:                                  # 종류가 한쪽으로 쏠리지 않게 (같은 종류는 2건까지 먼저)
         k = t[3]["sourceType"]
-        if kinds_used.get(k, 0) < 2:
+        if kinds_used.get(k, 0) < 1:
             out.append(t[3]); kinds_used[k] = kinds_used.get(k, 0) + 1
     out += [t[3] for t in scored if t[3] not in out]
     out = out[:want]
