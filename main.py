@@ -63,6 +63,15 @@ if os.path.isdir(WEB_DIR):                       # 프론트 파일(web 폴더)�
     app.mount("/app", StaticFiles(directory=WEB_DIR, html=True), name="web")
 
 
+@app.middleware("http")
+async def no_stale_app(request: Request, call_next):
+    """화면 파일(/app)은 매번 새 버전인지 확인하게 (예전 화면이 캐시에 남지 않게)"""
+    resp = await call_next(request)
+    if request.url.path.startswith("/app"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 @app.get("/health/ai", summary="AI(Gemini) 연결 확인 — 키 설정 여부·모델·마지막 오류")
 def health_ai():
     return ai.health()
