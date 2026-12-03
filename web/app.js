@@ -1091,10 +1091,13 @@ async function pageCompose(main, { soft }) {
     ${confirmed ? `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">팀이 확정한 핵심 메시지</b><div class="row" style="gap:8px"><button class="btn white sm" id="reDraft" style="height:30px">↻ 다시 제안받기</button><button class="btn white sm" id="editKm" style="height:30px">메시지 수정</button></div></div>
         <p class="km-text">${esc(km.keyMessage)}</p><p class="tiny">Took의 초안과 팀원의 의견을 함께 검토하여 완성한 메시지예요.</p></div>`
     : `<div class="card soft km-card"><div class="row between"><b style="color:var(--primary-dark)">Took이 제안한 메시지 초안</b>
-          <div class="row" style="gap:8px">${km.draft ? `<button class="btn white sm" id="useDraft" style="height:30px">입력칸에 넣기</button>` : ""}<button class="btn white sm" id="reDraft" style="height:30px">↻ 다른 초안 받기</button></div></div>
-        <p class="km-text" id="draftTxt">${km.draft ? esc(km.draft) : done.length ? "Took이 자료와 팀원 의견을 읽고 초안을 만들고 있어요…" : "자료가 모이면 Took이 메시지 초안을 제안해요."}</p>
+          <div class="row" style="gap:8px">${km.draft ? `<button class="btn white sm" id="useDraft" style="height:30px">입력칸에 넣기</button>` : ""}${km.draft ? `<button class="btn white sm" id="reDraft" style="height:30px">↻ 다른 초안 받기</button>` : ""}</div></div>
+        ${km.draft ? `<p class="km-text" id="draftTxt">${esc(km.draft)}</p>
         <p class="tiny">팀원 의견과 연결 자료를 확인한 후 최종 메시지를 직접 확정해 주세요.</p>
-        <a class="link small" id="seeNotes" style="display:inline-block;margin-top:14px">${notesLabel(km)}</a></div>
+        <a class="link small" id="seeNotes" style="display:inline-block;margin-top:14px">${notesLabel(km)}</a>`
+        : done.length ? `<p class="km-text" style="color:var(--text-2)">Took이 모은 자료와 팀원 의견을 읽고 핵심 메시지 초안을 제안해요.</p>
+        <button class="btn sm" id="firstDraft" style="height:40px;width:230px;margin-top:6px">✦ Took에게 메시지 초안 받기</button>`
+        : `<p class="km-text" style="color:var(--text-2)">자료가 모이면 Took이 메시지 초안을 제안해요.</p>`}</div>
       <h2 class="section-title" style="margin-top:40px">발표에서 전달할 핵심 주장</h2>
       <p class="section-sub">발표에서 강조할 한 가지 주장을 정하고, 조사 근거로 뒷받침해 보세요.</p>
       <div class="card"><p class="tiny" style="color:var(--text);font-weight:600;margin-bottom:12px">우리 팀이 정한 주장</p>
@@ -1117,14 +1120,12 @@ async function pageCompose(main, { soft }) {
       <a class="link" id="refs" style="margin-right:6px">참고문헌 확인 →</a></div>`;
   const rerender = () => pageCompose(main, { soft: true });
   const saveOutline = () => api("PUT", `/rooms/${ROOM}/outline`, { items: items.filter((x) => x.title.trim()) });
-  // AI 초안: 아직 없고 자료가 있으면 한 번 만들어 둠
-  if (!confirmed && !km.draft && done.length && !draftTried[ROOM]) {
-    draftTried[ROOM] = true;
-    api("POST", `/rooms/${ROOM}/key-message/draft`).then((k) => {
-      DASH.keyMessage = k;
-      const t = $("#draftTxt"); if (t) { t.textContent = k.draft; $("#seeNotes").textContent = notesLabel(k); }
-    }).catch(() => { const t = $("#draftTxt"); if (t) t.textContent = "초안을 만들지 못했어요. 잠시 후 다시 열어 주세요."; draftTried[ROOM] = false; });
-  }
+  // 메시지 초안: 팀이 버튼을 눌렀을 때만 받음
+  if ($("#firstDraft")) $("#firstDraft").onclick = async () => {
+    progressModal("메시지 초안을 만들고 있어요", "모은 자료와 팀원 의견을 하나씩 읽고 있어요.");
+    try { DASH.keyMessage = await api("POST", `/rooms/${ROOM}/key-message/draft`); closeLayerQuiet(); rerender(); toast("메시지 초안을 받았어요"); }
+    catch (e) { closeLayerQuiet(); toast(e.message); }
+  };
   if ($("#seeNotes")) $("#seeNotes").onclick = () => openDraftNotes(rerender);
   if ($("#saveKm")) $("#saveKm").onclick = async () => {
     const v = $("#km").value.trim(); if (!v) return toast("우리 팀의 주장을 써 주세요");
@@ -1133,7 +1134,7 @@ async function pageCompose(main, { soft }) {
   };
   if ($("#editKm")) $("#editKm").onclick = () => { editingKm = true; rerender(); };
   if ($("#useDraft")) $("#useDraft").onclick = () => { $("#km").value = km.draft; $("#km").focus(); };
-  $("#reDraft").onclick = async () => {
+  if ($("#reDraft")) $("#reDraft").onclick = async () => {
     editingKm = true;
     progressModal("메시지 초안을 다시 만들고 있어요", "자료와 팀원 의견을 다시 읽고 있어요. 팀이 쓴 메시지는 그대로 남아요.");
     try { DASH.keyMessage = await api("POST", `/rooms/${ROOM}/key-message/draft`); closeLayerQuiet(); rerender(); }
