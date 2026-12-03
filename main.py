@@ -1313,6 +1313,16 @@ class KeyMessageIn(BaseModel):
     review: bool = False                         # True면 AI 근거 검토도 함 (지금 화면에선 안 씀)
 
 
+@app.post("/rooms/{roomId}/key-message/reset", summary="⑤ 핵심 메시지를 처음 상태로 (초안·확정 메시지·근거 검토를 지움, 목차는 그대로)")
+def key_message_reset(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
+    room, _ = room_member(s, roomId, x_member_id)
+    room.keyMessage = room.keyMessageReview = room.keyMessageDraft = room.draftNotes = ""
+    room.draftNoteCount = 0
+    s.add(room); s.commit()
+    hub.notify(roomId, "keyMessage")
+    return {"reset": True}
+
+
 @app.post("/rooms/{roomId}/key-message/draft", summary="⑤ AI가 제안한 메시지 초안 (자료 요약 + 팀원 의견 참고)")
 def key_message_draft(roomId: str, s: Session = Depends(get_session), x_member_id: str = Header(None)):
     room, _ = room_member(s, roomId, x_member_id)
